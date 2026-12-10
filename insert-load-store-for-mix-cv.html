@@ -234,15 +234,21 @@
 
     <section class="card" id="pattern-map">
       <h2>Pattern 关系图</h2>
-      <p>点击任意节点可跳到对应 pattern。实线表示默认数据流；紫色虚线表示仅在目标能力或 TCB 开启时参与。</p>
+      <p>三个插入 Pattern 都能生成 Up（消费端需求）和 Down（生产端信息）标记。标记进入同一轮 greedy rewrite，传播、消解与清理规则按匹配条件交替运行。紫色虚线表示条件路径。点击 Pattern 节点可展开详情。</p>
       <div class="legend"><span><i class="dot insert"></i>插标记</span><span><i class="dot move"></i>传播</span><span><i class="dot resolve"></i>消解/收敛</span><span><i class="dot cond"></i>条件路径</span></div>
       <div class="graph-wrap">
         <svg class="graph" viewBox="0 0 1000 460" role="img" aria-label="InsertLoadStoreForMixCV pattern 关系图">
           <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#9cb2c4"/></marker></defs>
           <text class="graph-label" x="28" y="34">插入约束</text><text class="graph-label" x="345" y="34">传播约束（每轮 greedy 交替执行）</text><text class="graph-label" x="735" y="34">消解与收敛</text>
-          <path class="edge" d="M260 92 C315 92,315 92,370 92"/><path class="edge" d="M260 162 C315 162,315 162,370 162"/><path class="edge conditional" d="M260 232 C315 232,315 232,370 232"/>
-          <path class="edge" d="M560 92 C625 92,625 112,700 112"/><path class="edge" d="M560 162 C625 162,625 142,700 142"/><path class="edge" d="M560 232 C635 232,635 172,700 172"/>
-          <path class="edge conditional" d="M260 232 C480 290,585 244,700 232"/><path class="edge" d="M820 172 C875 172,875 315,700 315"/><path class="edge" d="M820 142 C895 142,895 385,700 385"/><path class="edge" d="M700 385 C610 420,520 420,430 385"/><path class="edge" d="M430 385 C370 385,345 255,370 232"/>
+          <path class="edge" d="M260 92 Q280 92,296 150"/><path class="edge conditional" d="M260 162 H296"/><path class="edge conditional" d="M260 232 Q280 232,296 174"/>
+          <rect x="296" y="140" width="62" height="44" rx="7" fill="#edf4fa" stroke="#9cb2c4"/>
+          <text x="327" y="157" text-anchor="middle" fill="#23435f" font-size="12">Up / Down</text><text x="327" y="173" text-anchor="middle" fill="#23435f" font-size="12">标记</text>
+          <path class="edge" d="M358 150 Q365 125,370 92"/><path class="edge" d="M358 162 H370"/><path class="edge" d="M358 174 Q365 203,370 232"/>
+          <path class="edge" d="M560 92 Q584 92,594 139"/><path class="edge" d="M560 162 H594"/><path class="edge" d="M560 232 Q584 232,594 185"/>
+          <rect x="594" y="129" width="84" height="66" rx="7" fill="#edf4fa" stroke="#9cb2c4"/>
+          <text x="636" y="157" text-anchor="middle" fill="#23435f" font-size="12">标记相邻</text><text x="636" y="177" text-anchor="middle" fill="#23435f" font-size="12">Down → Up</text>
+          <path class="edge" d="M678 145 Q690 128,700 112"/><path class="edge conditional" d="M678 162 Q690 195,700 232"/><path class="edge" d="M678 184 Q682 260,700 315"/>
+          <path class="edge" d="M700 385 C480 422,310 422,327 184"/>
           <g class="node insert" data-target="insert-propagation"><rect x="35" y="65" width="225" height="54"/><text x="147" y="97" text-anchor="middle">InsertPropagationPattern</text></g>
           <g class="node cond" data-target="a5-insertion"><rect x="35" y="135" width="225" height="54"/><text x="147" y="167" text-anchor="middle">A5InsertionPattern</text></g>
           <g class="node cond" data-target="tcb-insertion"><rect x="35" y="205" width="225" height="54"/><text x="147" y="237" text-anchor="middle">TCBInsertionPattern</text></g>
