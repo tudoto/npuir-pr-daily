@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="InsertLoadStoreForMixCV：地址空间需求传播、搬运消解、TCB 路径与 pattern 关系详解">
+<title>InsertLoadStoreForMixCV — AscendNPU-IR Pass 详解</title>
+<style>
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; scroll-padding-top: 18px; }
+  body {
+    margin: 0; color: #26354a; background: #edf2f7; line-height: 1.75;
+    font-family: "Noto Sans CJK SC", "WenQuanYi Micro Hei", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  a { color: inherit; }
+  code { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
+  .hero {
+    color: #fff; padding: 48px 24px 62px;
+    background:
+      radial-gradient(circle at 83% 18%, rgba(74,222,128,.18), transparent 25%),
+      radial-gradient(circle at 16% 72%, rgba(56,189,248,.2), transparent 27%),
+      linear-gradient(135deg, #0b234b 0%, #124c86 52%, #176b87 100%);
+  }
+  .hero-inner { max-width: 1220px; margin: 0 auto; }
+  .eyebrow { font-size: .86rem; letter-spacing: .08em; opacity: .8; text-transform: uppercase; }
+  .hero h1 { margin: 7px 0 8px; font-size: clamp(1.8rem, 4vw, 3.15rem); line-height: 1.15; }
+  .hero .lead { max-width: 840px; margin: 0; font-size: 1.06rem; opacity: .9; }
+  .hero-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+  .hero-actions a {
+    display: inline-flex; align-items: center; min-height: 38px; padding: 7px 15px;
+    border: 1px solid rgba(255,255,255,.32); border-radius: 7px;
+    background: rgba(255,255,255,.12); text-decoration: none; font-size: .9rem;
+  }
+  .hero-actions a:hover { background: rgba(255,255,255,.2); }
+  .baseline { margin-top: 18px; font-size: .82rem; opacity: .72; }
+  .baseline code { padding: 2px 6px; border-radius: 4px; background: rgba(3,15,35,.3); }
+
+  .shell {
+    display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 24px;
+    max-width: 1220px; margin: -34px auto 48px; padding: 0 22px;
+  }
+  .sidebar {
+    position: sticky; top: 16px; align-self: start; max-height: calc(100vh - 32px); overflow: auto;
+    padding: 20px; border: 1px solid #dbe5ef; border-radius: 12px; background: rgba(255,255,255,.97);
+    box-shadow: 0 10px 30px rgba(22,55,90,.08);
+  }
+  .sidebar h2 { margin: 0 0 12px; color: #123c72; font-size: 1rem; }
+  .sidebar ul { margin: 0; padding: 0; list-style: none; }
+  .sidebar li { margin: 2px 0; }
+  .sidebar a {
+    display: block; padding: 5px 8px; border-left: 2px solid transparent;
+    color: #526174; text-decoration: none; font-size: .86rem; line-height: 1.35;
+  }
+  .sidebar a:hover, .sidebar a.active { color: #0f5ea8; border-left-color: #18a36b; background: #eef8f5; }
+  .sidebar .level-2 a { padding-left: 17px; font-size: .81rem; }
+  .sidebar .phase-label { margin-top: 10px; padding: 4px 8px; color: #123c72; font-size: .78rem; font-weight: 700; }
+
+  main { min-width: 0; }
+  .card {
+    margin-bottom: 20px; padding: 30px 34px; border: 1px solid #dce5ee; border-radius: 12px;
+    background: #fff; box-shadow: 0 5px 22px rgba(22,55,90,.055);
+  }
+  h2 { margin: 0 0 16px; color: #102f5c; font-size: 1.45rem; line-height: 1.3; }
+  h3 { margin: 26px 0 10px; color: #155b94; font-size: 1.08rem; }
+  p { margin: 0 0 13px; }
+  .intro-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 22px; }
+  .metric { padding: 16px; border: 1px solid #dce8ef; border-radius: 9px; background: #f7fafc; }
+  .metric strong { display: block; color: #0f5ea8; font-size: 1.45rem; line-height: 1.2; }
+  .metric span { color: #617084; font-size: .83rem; }
+  .callout { padding: 14px 17px; border-left: 4px solid #18a36b; border-radius: 0 8px 8px 0; background: #effaf6; }
+  .callout strong { color: #08744b; }
+  .warning { border-left-color: #e49b25; background: #fff8e9; }
+  .warning strong { color: #9a5d08; }
+
+  .pipeline { display: grid; grid-template-columns: repeat(6, minmax(116px, 1fr)); gap: 9px; margin: 20px 0 6px; }
+  .pipeline a {
+    position: relative; min-height: 112px; padding: 15px 13px; border: 1px solid #bfd5e7; border-radius: 9px;
+    background: #f7fbff; color: #23435f; text-decoration: none; text-align: center;
+  }
+  .pipeline a:not(:last-child)::after {
+    content: ""; position: absolute; top: 50%; right: -10px; width: 10px; height: 2px; background: #70a4c6;
+  }
+  .pipeline .step { display: block; color: #56809f; font-size: .74rem; }
+  .pipeline code { display: block; margin: 5px 0; color: #0f5ea8; font-size: .79rem; font-weight: 700; }
+  .pipeline small { display: block; color: #66788b; font-size: .72rem; line-height: 1.35; }
+  .pipeline a:hover { border-color: #18a36b; background: #effaf6; transform: translateY(-2px); }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; margin: 13px 0 18px; color: #637286; font-size: .8rem; }
+  .dot { display: inline-block; width: 9px; height: 9px; margin-right: 5px; border-radius: 50%; }
+  .dot.insert { background: #2f80c9; } .dot.move { background: #18a36b; } .dot.resolve { background: #e49321; } .dot.cond { background: #8b5cf6; }
+  .graph-wrap { overflow-x: auto; border: 1px solid #dae5ee; border-radius: 10px; background: #f9fbfd; }
+  .graph { display: block; min-width: 850px; width: 100%; height: auto; }
+  .edge { fill: none; stroke: #9cb2c4; stroke-width: 2; marker-end: url(#arrow); }
+  .edge.conditional { stroke: #8b5cf6; stroke-dasharray: 7 5; }
+  .node rect { rx: 9; stroke-width: 2; filter: drop-shadow(0 2px 2px rgba(30,64,90,.08)); }
+  .node text { font: 600 13px "SFMono-Regular", Consolas, monospace; pointer-events: none; }
+  .node.insert rect { fill: #eaf4fd; stroke: #2f80c9; } .node.insert text { fill: #185c96; }
+  .node.move rect { fill: #ebf9f3; stroke: #18a36b; } .node.move text { fill: #08744b; }
+  .node.resolve rect { fill: #fff6e8; stroke: #e49321; } .node.resolve text { fill: #92570c; }
+  .node.cond rect { fill: #f3eeff; stroke: #8b5cf6; } .node.cond text { fill: #6540bd; }
+  .node { cursor: pointer; }
+  .node:hover rect { stroke-width: 3; }
+  .graph-label { fill: #7890a4; font: 700 12px -apple-system, sans-serif; letter-spacing: .05em; }
+
+  .phase { margin-top: 24px; }
+  .phase-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 13px; }
+  .phase-head h3 { margin: 0; font-size: 1.2rem; }
+  .phase-head span { color: #7a899b; font-size: .82rem; }
+  .pattern-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; }
+  .pattern {
+    position: relative; padding: 18px 18px 16px; border: 1px solid #d9e4ec; border-radius: 9px; background: #fbfcfe;
+    scroll-margin-top: 18px;
+  }
+  .pattern:target { border-color: #18a36b; box-shadow: 0 0 0 4px rgba(24,163,107,.13); }
+  .pattern .kind { color: #718197; font-size: .74rem; text-transform: uppercase; letter-spacing: .06em; }
+  .pattern h4 { margin: 4px 0 8px; color: #123c72; font-size: .95rem; overflow-wrap: anywhere; }
+  .pattern p { color: #4f5f71; font-size: .89rem; }
+  .pattern .links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .pattern .links a, .chip {
+    padding: 3px 8px; border-radius: 999px; background: #e9f1f7; color: #35617f;
+    text-decoration: none; font-size: .74rem;
+  }
+  .pattern .links a:hover { background: #d8eee6; color: #08744b; }
+  .pattern.full { grid-column: 1 / -1; }
+  .matrix { width: 100%; border-collapse: collapse; font-size: .87rem; }
+  .matrix th { padding: 10px 12px; color: #fff; background: #155b94; text-align: left; }
+  .matrix td { padding: 10px 12px; border-bottom: 1px solid #e1e8ef; vertical-align: top; }
+  .matrix tr:nth-child(even) td { background: #f7fafc; }
+  .matrix code { color: #0f5ea8; }
+  pre { margin: 14px 0; padding: 16px 18px; overflow: auto; border-radius: 8px; background: #17263b; color: #dce8f5; font-size: .82rem; line-height: 1.6; }
+  .pseudo .down { color: #7dd3fc; } .pseudo .up { color: #86efac; } .pseudo .move { color: #fbbf24; }
+  .legacy-list { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; padding: 0; list-style: none; }
+  .legacy-list li { padding: 11px 13px; border: 1px solid #e1e7ee; border-radius: 8px; background: #fafbfc; }
+  .legacy-list code { color: #7a4d16; overflow-wrap: anywhere; }
+  .source-list { margin: 0; padding-left: 20px; }
+  .source-list li { margin-bottom: 7px; }
+  .source-list code { color: #0f5ea8; overflow-wrap: anywhere; }
+  .footer { padding: 12px 22px 36px; color: #728094; text-align: center; font-size: .82rem; }
+  .footer a { color: #0f5ea8; text-decoration: none; }
+
+  @media (max-width: 980px) {
+    .shell { grid-template-columns: 1fr; }
+    .sidebar { position: static; max-height: 250px; overflow-y: auto; }
+    .pipeline { grid-template-columns: repeat(3, 1fr); }
+    .pipeline a::after { display: none; }
+  }
+  @media (max-width: 640px) {
+    .hero { padding: 36px 18px 52px; }
+    .shell { padding: 0 12px; }
+    .card { padding: 23px 18px; }
+    .intro-grid, .pattern-grid, .legacy-list { grid-template-columns: 1fr; }
+    .pattern.full { grid-column: auto; }
+    .pipeline { grid-template-columns: 1fr 1fr; }
+    .matrix { display: block; overflow-x: auto; }
+  }
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="hero-inner">
+    <div class="eyebrow">HIVM · MixedCV · Data movement</div>
+    <h1>InsertLoadStoreForMixCV</h1>
+    <p class="lead">它不是简单地“看到 Cube 和 Vector 就插 load/store”，而是先把生产端能力与消费端需求编码成临时标记，沿 SSA 与控制流传播，再在最合适的边界把差异物化为真实搬运。</p>
+    <div class="hero-actions">
+      <a href="pass-pipeline.html?q=InsertLoadStoreForMixCV">在 Pipeline 中定位</a>
+      <a href="#pattern-map">浏览 Pattern 关系</a>
+      <a href="index.html">返回日报首页</a>
+    </div>
+    <div class="baseline">源码基线：blue <code>5efe5aebf</code> · 整理日期：2026-12-10 · 默认路径 <code>enable-legacy=false</code></div>
+  </div>
+</header>
+
+<div class="shell">
+  <nav class="sidebar" aria-label="页面目录">
+    <h2>页面导航</h2>
+    <ul>
+      <li><a href="#overview">核心模型</a></li>
+      <li><a href="#execution">执行层级</a></li>
+      <li><a href="#pattern-map">Pattern 关系图</a></li>
+      <li class="phase-label">准备与插标记</li>
+      <li class="level-2"><a href="#add-convert-layout">AddConvertLayoutUBToL1</a></li>
+      <li class="level-2"><a href="#insert-propagation">InsertPropagationPattern</a></li>
+      <li class="level-2"><a href="#a5-insertion">A5InsertionPattern</a></li>
+      <li class="level-2"><a href="#tcb-insertion">TCBInsertionPattern</a></li>
+      <li class="phase-label">传播与控制流</li>
+      <li class="level-2"><a href="#propagate-up">PropagateUpPattern</a></li>
+      <li class="level-2"><a href="#propagate-down">PropagateDownPattern</a></li>
+      <li class="level-2"><a href="#control-flow">ControlFlowPropagatePattern</a></li>
+      <li class="phase-label">消解与收敛</li>
+      <li class="level-2"><a href="#resolve">ResolvePropagationPattern</a></li>
+      <li class="level-2"><a href="#tcb-resolve">TCBResolvePattern</a></li>
+      <li class="level-2"><a href="#remove-redundant">RemoveRedundantPattern</a></li>
+      <li class="level-2"><a href="#clone-multi-space">CloneMultipleAddressSpace</a></li>
+      <li><a href="#decision-matrix">搬运决策矩阵</a></li>
+      <li><a href="#if-example">跨 scf.if 示例</a></li>
+      <li><a href="#legacy">Legacy Pattern 家族</a></li>
+      <li><a href="#debug">调试观察点</a></li>
+      <li><a href="#sources">代码导航</a></li>
+    </ul>
+  </nav>
+
+  <main>
+    <section class="card" id="overview">
+      <h2>一句话模型：需求传播 + 边界消解</h2>
+      <p>MixedCV 中，Cube 通常在 L1 取矩阵输入并在 L0C 产生结果；Vector 则在 UB 中读写。这个 pass 先在值的两端插入 <code>propagate_down</code> 与 <code>propagate_up</code> 标记：前者表示“生产者能提供什么”，后者表示“消费者需要什么”。标记相遇后，才生成 <code>load</code>、<code>store</code>、<code>copy</code> 或 <code>fixpipe</code>。</p>
+      <div class="intro-grid">
+        <div class="metric"><strong>5 + 1</strong><span>传播轮次：L0C → LOCAL → UB → L1 → ALL，克隆后再跑一次 ALL</span></div>
+        <div class="metric"><strong>3 层</strong><span>标记插入、双向传播、物化消解</span></div>
+        <div class="metric"><strong>2 引擎</strong><span>默认传播式实现与可选 legacy 直接匹配实现</span></div>
+      </div>
+      <div class="callout" style="margin-top:18px"><strong>关键直觉：</strong>传播的价值在于把搬运位置从局部 producer/consumer 之间，移动到能覆盖共同控制流的边界；例如两个 <code>scf.if</code> 分支都产出 L0C 时，可在汇合后只插一次 Fixpipe。</div>
+    </section>
+
+    <section class="card" id="execution">
+      <h2>runOnOperation 的执行层级</h2>
+      <div class="pipeline">
+        <a href="#add-convert-layout"><span class="step">可选准备</span><code>addConvertLayoutUBToL1</code><small>TCB 路径先补布局转换</small></a>
+        <a href="#insert-propagation"><span class="step">阶段一</span><code>insertPropagationOp</code><small>参数先标 GM，再按 op 插入需求</small></a>
+        <a href="#propagate-up"><span class="step">阶段二</span><code>propagateAndResolve</code><small>分步传播并同步消解</small></a>
+        <a href="#clone-multi-space"><span class="step">阶段三</span><code>CloneMultiple…</code><small>拆开共享但需求不同的路径</small></a>
+        <a href="#debug"><span class="step">阶段四</span><code>setCoreType + canonicalize</code><small>回填核型并清理临时 IR</small></a>
+        <a href="#debug"><span class="step">收尾</span><code>InsertLoadStoreForScalar</code><small>处理 tensor.extract 跨核标量</small></a>
+      </div>
+      <p class="warning callout"><strong>分流点：</strong>若 <code>enable-legacy=true</code>，pass 会在入口直接转到 <code>runLegacyInsertLoadStoreForMixCV()</code>，不会进入下面的传播式 pattern 图。</p>
+    </section>
+
+    <section class="card" id="pattern-map">
+      <h2>Pattern 关系图</h2>
+      <p>点击任意节点可跳到对应 pattern。实线表示默认数据流；紫色虚线表示仅在目标能力或 TCB 开启时参与。</p>
+      <div class="legend"><span><i class="dot insert"></i>插标记</span><span><i class="dot move"></i>传播</span><span><i class="dot resolve"></i>消解/收敛</span><span><i class="dot cond"></i>条件路径</span></div>
+      <div class="graph-wrap">
+        <svg class="graph" viewBox="0 0 1000 460" role="img" aria-label="InsertLoadStoreForMixCV pattern 关系图">
+          <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#9cb2c4"/></marker></defs>
+          <text class="graph-label" x="28" y="34">插入约束</text><text class="graph-label" x="345" y="34">传播约束（每轮 greedy 交替执行）</text><text class="graph-label" x="735" y="34">消解与收敛</text>
+          <path class="edge" d="M260 92 C315 92,315 92,370 92"/><path class="edge" d="M260 162 C315 162,315 162,370 162"/><path class="edge conditional" d="M260 232 C315 232,315 232,370 232"/>
+          <path class="edge" d="M560 92 C625 92,625 112,700 112"/><path class="edge" d="M560 162 C625 162,625 142,700 142"/><path class="edge" d="M560 232 C635 232,635 172,700 172"/>
+          <path class="edge conditional" d="M260 232 C480 290,585 244,700 232"/><path class="edge" d="M820 172 C875 172,875 315,700 315"/><path class="edge" d="M820 142 C895 142,895 385,700 385"/><path class="edge" d="M700 385 C610 420,520 420,430 385"/><path class="edge" d="M430 385 C370 385,345 255,370 232"/>
+          <g class="node insert" data-target="insert-propagation"><rect x="35" y="65" width="225" height="54"/><text x="147" y="97" text-anchor="middle">InsertPropagationPattern</text></g>
+          <g class="node cond" data-target="a5-insertion"><rect x="35" y="135" width="225" height="54"/><text x="147" y="167" text-anchor="middle">A5InsertionPattern</text></g>
+          <g class="node cond" data-target="tcb-insertion"><rect x="35" y="205" width="225" height="54"/><text x="147" y="237" text-anchor="middle">TCBInsertionPattern</text></g>
+          <g class="node move" data-target="propagate-up"><rect x="370" y="65" width="190" height="54"/><text x="465" y="97" text-anchor="middle">PropagateUpPattern</text></g>
+          <g class="node move" data-target="propagate-down"><rect x="370" y="135" width="190" height="54"/><text x="465" y="167" text-anchor="middle">PropagateDownPattern</text></g>
+          <g class="node move" data-target="control-flow"><rect x="370" y="205" width="190" height="54"/><text x="465" y="237" text-anchor="middle">ControlFlowPropagate</text></g>
+          <g class="node resolve" data-target="resolve"><rect x="700" y="85" width="245" height="54"/><text x="822" y="117" text-anchor="middle">ResolvePropagationPattern</text></g>
+          <g class="node cond" data-target="tcb-resolve"><rect x="700" y="205" width="245" height="54"/><text x="822" y="237" text-anchor="middle">TCBResolvePropagation</text></g>
+          <g class="node resolve" data-target="remove-redundant"><rect x="700" y="288" width="245" height="54"/><text x="822" y="320" text-anchor="middle">RemoveRedundantPropagation</text></g>
+          <g class="node resolve" data-target="clone-multi-space"><rect x="700" y="358" width="245" height="54"/><text x="822" y="390" text-anchor="middle">CloneMultipleAddressSpace</text></g>
+          <text x="498" y="445" text-anchor="middle" fill="#6b7e91" font-size="12">克隆不同需求路径后，再执行一次 ALL 传播轮次</text>
+        </svg>
+      </div>
+    </section>
+
+    <section class="card" id="patterns">
+      <h2>按阶段浏览 Pattern</h2>
+      <div class="phase">
+        <div class="phase-head"><h3>准备与插标记</h3><span>建立 producer / consumer 的初始地址空间约束</span></div>
+        <div class="pattern-grid">
+          <article class="pattern full" id="add-convert-layout"><div class="kind">TCB 前置准备 · 条件执行</div><h4>AddConvertLayoutUBToL1&lt;OpType&gt;</h4><p>TCB 开启时先追踪进入 <code>MmadL1</code>/<code>BatchMmadL1</code> 的 Vector、VF call、loop、gather/stride/indirect load、reshape 等来源，并在需要时插入 UB→L1 布局转换；Fixpipe 有专门特化。它不属于标记传播三件套，但决定后续能否走直接耦合路径。</p><div class="links"><a href="#tcb-insertion">后续：TCB 插标记</a><a href="#tcb-resolve">后续：TCB 消解</a></div></article>
+          <article class="pattern" id="insert-propagation"><div class="kind">默认插入 · benefit 1</div><h4>InsertPropagationPattern</h4><p>通用规则。Cube structured op：输入 Up(L1)，init Up(L0C)，结果 Down(L0C)；Vector op：输入/输出均按 Vector/UB；Load、Store、Fixpipe 按 GM 与局部空间标记。还覆盖 debug、extract、特定 to_tensor/collapse_shape、custom op 等特殊入口。</p><div class="links"><a href="#propagate-up">产生 Up</a><a href="#propagate-down">产生 Down</a></div></article>
+          <article class="pattern" id="a5-insertion"><div class="kind">RegBase 插入 · benefit 2</div><h4>A5InsertionPattern</h4><p>覆盖 A5/RegBase 特有语义：VF call 与 gather/indirect/stride 数据在 Vector/UB；base 指针在 GM；<code>VBrc</code>、<code>insert_slice</code>、普通 Load 可标成 <code>CUBE_AND_VECTOR</code>，让后续传播而非当前 op 决定归属。</p><div class="links"><a href="#insert-propagation">覆盖通用规则</a><a href="#resolve">交给通用消解</a></div></article>
+          <article class="pattern full" id="tcb-insertion"><div class="kind">TCB 插入 · benefit 3</div><h4>TightCoupledBufferInsertionPattern</h4><p>仅 TCB 有效。对仍有使用者的 <code>FixpipeOp</code>，把 destination 和 result 都标成 <code>CUBE_AND_VECTOR</code>，保留“可由 Cube/Vector 共同访问”的选择空间。更高 benefit 使它优先于普通 Fixpipe→GM 标记。</p><div class="links"><a href="#tcb-resolve">由 TCB 专用消解</a><a href="#resolve">必要时回落通用规则</a></div></article>
+        </div>
+      </div>
+
+      <div class="phase">
+        <div class="phase-head"><h3>传播与控制流</h3><span>L0C → LOCAL → UB → L1 → ALL</span></div>
+        <div class="pattern-grid">
+          <article class="pattern" id="propagate-up"><div class="kind">向定义端传播 · benefit 30</div><h4>PropagateUpPattern</h4><p>把消费者需求沿 use-def 向生产者推回；可穿过 <code>RegionBranchOpInterface</code> 边，并在 HIVM DPS structured op 的 result 与 input/init 之间镜像需求。RegBase 目标会参与部分专用判断。</p><div class="links"><a href="#control-flow">控制流汇合</a><a href="#resolve">与 Down 相遇</a></div></article>
+          <article class="pattern" id="propagate-down"><div class="kind">向使用端传播 · benefit 40</div><h4>PropagateDownPattern</h4><p>把生产者已提供的核型/地址空间沿 def-use 推给使用者；对 DMA 和 DPS structured op 处理 operand/result 对应关系。高于 Up 的 benefit，使同轮 greedy rewrite 中生产信息优先向外扩散。</p><div class="links"><a href="#control-flow">穿越 region</a><a href="#resolve">与 Up 配对</a></div></article>
+          <article class="pattern full" id="control-flow"><div class="kind">控制流传播 · benefit 50</div><h4>ControlFlowPropagatePattern</h4><p>按 <code>RegionBranchOpInterface</code> 的独立 forwarded-value group 聚合需求。只有唯一的最多标记、且出现次数不少于 shaped up/down 站点的一半，才把共同约束穿过分支/循环边界。LOCAL 与 ALL 轮不注册它：前者避免混合局部空间被过早合并，后者由通用传播做最终兜底。</p><div class="links"><a href="#if-example">查看 scf.if 示例</a><a href="#resolve">汇合后消解</a></div></article>
+        </div>
+      </div>
+
+      <div class="phase">
+        <div class="phase-head"><h3>消解与收敛</h3><span>将相邻 Down → Up 变成真实数据搬运</span></div>
+        <div class="pattern-grid">
+          <article class="pattern" id="resolve"><div class="kind">默认消解 · benefit 10</div><h4>ResolvePropagationPattern</h4><p>匹配相邻的 Down→Up 标记，按地址空间和 core type 分派：GM→local 插 Load；local→GM 插 Store；UB↔L1 通常经 GM 的 Store+Load；L0C→UB 在 mem-based 路径用 Fixpipe 到 GM 再 Load；带 <code>CUBE_AND_VECTOR</code> 的局部需求合并地址空间集合。</p><div class="links"><a href="#decision-matrix">查看决策矩阵</a><a href="#remove-redundant">清理标记链</a></div></article>
+          <article class="pattern" id="tcb-resolve"><div class="kind">TCB 消解 · benefit 11</div><h4>TightCoupledBufferResolvePropagationPattern</h4><p>比默认消解优先。L0C→UB 可直接生成目标为 UB 的 Fixpipe；L0C→L1 用 Fixpipe；UB→L1 用 <code>hivm.copy</code>；L1→UB 仍经 GM。若已有 Fixpipe 且下游需要 UB，则重建到紧耦合 buffer 的 Fixpipe 路径。</p><div class="links"><a href="#tcb-insertion">来源：TCB 标记</a><a href="#decision-matrix">对比默认路径</a></div></article>
+          <article class="pattern" id="remove-redundant"><div class="kind">标记清理 · benefit 0</div><h4>RemoveRedundantPropagationPattern</h4><p>把 <code>Down → Up → Down → Up</code> 中间可证明冗余的一对折叠掉。它只清理临时标记结构，不代替地址空间冲突的真实消解。</p><div class="links"><a href="#resolve">与消解同轮运行</a></div></article>
+          <article class="pattern" id="clone-multi-space"><div class="kind">路径拆分 · benefit 20</div><h4>CloneMultipleAddressSpaceOperation</h4><p>当同一 op 的结果被不同地址空间需求共享时，尝试克隆 op，让不同 consumer 获得独立路径。克隆阶段关闭 folding；完成后再跑一次 ALL，使新路径继续传播并最终消解。</p><div class="links"><a href="#propagate-up">重新 ALL 传播</a><a href="#resolve">最终消解</a></div></article>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" id="decision-matrix">
+      <h2>搬运决策矩阵</h2>
+      <table class="matrix">
+        <thead><tr><th>生产端 → 消费端</th><th>默认路径</th><th>TCB 可用时</th><th>主要 Pattern</th></tr></thead>
+        <tbody>
+          <tr><td>GM → UB / L1</td><td><code>Load</code></td><td>相同</td><td>ResolvePropagation</td></tr>
+          <tr><td>UB / L1 → GM</td><td><code>Store</code></td><td>相同</td><td>ResolvePropagation</td></tr>
+          <tr><td>UB ↔ L1</td><td><code>Store → GM → Load</code></td><td>UB→L1 可用 <code>Copy</code>；L1→UB 仍经 GM</td><td>Resolve / TCBResolve</td></tr>
+          <tr><td>L0C → UB</td><td><code>Fixpipe(L0C→GM) → Load(GM→UB)</code></td><td><code>Fixpipe(L0C→UB)</code></td><td>Resolve / TCBResolve</td></tr>
+          <tr><td>L0C → L1</td><td>通用规则不直接覆盖</td><td><code>Fixpipe(L0C→L1)</code></td><td>TCBResolve</td></tr>
+          <tr><td>任一端 CUBE_AND_VECTOR</td><td>合并候选地址空间，继续传播</td><td>优先尝试专用 Fixpipe/TCB 规则</td><td>Resolve / TCBResolve</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card" id="if-example">
+      <h2>示例：让两个分支共享一次 Fixpipe</h2>
+      <p><code>MmadL1 → scf.if → Vector op</code> 是传播式设计最直观的价值。两个分支都产生 L0C，而分支后的 Vector op 需要 UB。</p>
+      <pre class="pseudo"><code><span class="down">%old_l0c = prop.down %old [Cube, L0C]</span>
+%r = scf.if %cond {
+  <span class="down">%new_l0c = prop.down %new [Cube, L0C]</span>
+  scf.yield %new_l0c
+} else {
+  scf.yield %old_l0c
+}
+<span class="up">%r_for_vadd = prop.up %r [Vector, UB]</span>
+%out = hivm.hir.vadd ins(%r_for_vadd, ...)</code></pre>
+      <p>L0C 轮里，<code>ControlFlowPropagatePattern</code> 看到两个 yield 在同一结果位置达成一致，把 Down(L0C) 提到 <code>scf.if</code> 结果。随后同一轮 greedy rewrite 中，Resolve pattern 看到紧邻的 Down(L0C)→Up(UB)，在 if 外物化搬运：</p>
+      <pre class="pseudo"><code>%r = scf.if ...       // 两个分支都交出 L0C 值
+<span class="move">%r_ub = fixpipe_or_fixpipe_plus_load %r</span>
+%out = hivm.hir.vadd ins(%r_ub, ...)</code></pre>
+      <div class="callout"><strong>结果：</strong>无论运行时选择哪个分支，只对最终汇合值搬运一次；这比在每个分支内部各插一次 Fixpipe 更紧凑，也让后续同步与内存规划面对更清晰的数据通道。</div>
+    </section>
+
+    <section class="card" id="legacy">
+      <h2>Legacy：直接匹配的 Pattern 家族</h2>
+      <p>Legacy 实现不创建传播标记，而是针对已知 producer/consumer 和控制流组合直接插入搬运。下面按“模板家族”列出，而不是展开每个 VectorOp × CubeOp 的大量实例。</p>
+      <ul class="legacy-list">
+        <li><code>InsertLoadStoreOpBetweenVectorAndCube</code><br><small>Vector 与 Mmad/Conv/BatchMmad 之间的直接或特化连接。</small></li>
+        <li><code>InsertLoadStoreOpBetweenCrossLoopVectorAndCube</code><br><small>跨循环的 Vector→Cube 数据通道。</small></li>
+        <li><code>InsertLoadOpBetweenStoreLikeAndVectorOrCube</code><br><small>Store-like 值后接 Vector/Cube 时补 Load；含 scf.yield 特化。</small></li>
+        <li><code>InsertStoreOpBetweenVectorAndLoad</code><br><small>Vector 结果进入 Load 路径时补 Store。</small></li>
+        <li><code>InsertLoadBeforeSCFInitArgs</code><br><small>处理 scf.for / scf.while 初始迭代参数。</small></li>
+        <li><code>InsertStoreForSCFYield</code><br><small>修补 loop yield 附近的显式存储路径。</small></li>
+        <li><code>InsertStoreForSCFIF</code><br><small>复杂 scf.if 预处理。</small></li>
+        <li><code>DuplicateTensorExtractForCube</code><br><small>函数含 MmadL1 时，为 Cube 使用复制 tensor.extract。</small></li>
+      </ul>
+      <p class="warning callout"><strong>阅读建议：</strong>理解当前默认行为时从传播式实现开始；只有调试 <code>--enable-legacy</code> 或比较历史行为时，才沿这些模板实例追踪。</p>
+    </section>
+
+    <section class="card" id="debug">
+      <h2>调试时看什么</h2>
+      <table class="matrix">
+        <thead><tr><th>阶段</th><th>应观察的 IR</th><th>常见判断</th></tr></thead>
+        <tbody>
+          <tr><td>insertPropagationOp 后</td><td><code>unrealized_conversion_cast</code> 上的 propagate_up/down、core type、address_space</td><td>约束是否从正确 operand/result 产生</td></tr>
+          <tr><td>每个 propagation step 后</td><td>标记是否穿过 SSA、DPS、scf.if/loop 的 forwarded-value 边</td><td>是否因多数条件或 step gate 停住</td></tr>
+          <tr><td>resolve 后</td><td>Load/Store/Copy/Fixpipe 的插入点与目标空间</td><td>是否错误走 GM，或错失 TCB 直接路径</td></tr>
+          <tr><td>clone 后第二次 ALL</td><td>共享值是否拆成按地址空间独立的路径</td><td>是否还有未消解的多地址空间需求</td></tr>
+          <tr><td>canonicalize 后</td><td>临时 cast 是否清空、core type 是否回填</td><td>残留 propagator 通常表示传播/消解缺口</td></tr>
+          <tr><td>scalar 收尾</td><td><code>tensor.extract</code> 的 Vector→Cube 标量传递</td><td>不要把标量问题误判为张量传播失败</td></tr>
+        </tbody>
+      </table>
+      <p>源码仅在 <code>LLVM_DEBUG</code> 下调用 <code>verifyPropagation()</code>。调试构建中可结合 debug type <code>insert-load-store-insert-propagation</code> 与 <code>insert-load-store-resolve-propagation</code> 观察每轮变化。</p>
+    </section>
+
+    <section class="card" id="sources">
+      <h2>代码导航</h2>
+      <ul class="source-list">
+        <li>Pass 入口、legacy patterns、传播轮次、TCB 前置布局：<code>bishengir/lib/Dialect/HIVM/Transforms/InsertLoadStoreForMixCV.cpp</code></li>
+        <li>初始约束：<code>.../InsertLoadStoreForMixCV/InsertPropagation.cpp</code> 与 <code>InsertPropagation.h</code></li>
+        <li>SSA / RegionBranch 传播：<code>.../InsertLoadStoreForMixCV/PropagateOp.cpp</code> 与 <code>PropagateOp.h</code></li>
+        <li>搬运决策、TCB 路径、clone/清理：<code>.../InsertLoadStoreForMixCV/ResolvePropagation.cpp</code> 与 <code>ResolvePropagation.h</code></li>
+        <li>propagator 构造与 region-flow 工具：<code>.../InsertLoadStoreForMixCV/Utils.cpp</code> 与 <code>Utils.h</code></li>
+        <li>Pass CLI 与选项：<code>bishengir/include/bishengir/Dialect/HIVM/Transforms/Passes.td</code></li>
+      </ul>
+    </section>
+  </main>
+</div>
+
+<footer class="footer">基于 blue 上 AscendNPU-IR 源码与内部笔记整理 · <a href="pass-pipeline.html?q=InsertLoadStoreForMixCV">返回 Pass Pipeline</a></footer>
+
+<script>
+  document.querySelectorAll('.node[data-target]').forEach(function(node) {
+    node.setAttribute('tabindex', '0');
+    node.setAttribute('role', 'link');
+    function go() {
+      const target = document.getElementById(node.dataset.target);
+      if (!target) return;
+      history.pushState(null, '', '#' + node.dataset.target);
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    node.addEventListener('click', go);
+    node.addEventListener('keydown', function(event) {
+      if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); go(); }
+    });
+  });
+
+  const links = Array.from(document.querySelectorAll('.sidebar a[href^="#"]'));
+  const targets = links.map(function(link) { return document.querySelector(link.getAttribute('href')); }).filter(Boolean);
+  const observer = new IntersectionObserver(function(entries) {
+    entries.forEach(function(entry) {
+      if (!entry.isIntersecting) return;
+      links.forEach(function(link) { link.classList.toggle('active', link.getAttribute('href') === '#' + entry.target.id); });
+    });
+  }, { rootMargin: '-15% 0px -72% 0px' });
+  targets.forEach(function(target) { observer.observe(target); });
+</script>
+</body>
+</html>
