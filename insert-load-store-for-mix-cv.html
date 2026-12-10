@@ -122,6 +122,13 @@
   }
   .pattern .links a:hover { background: #d8eee6; color: #08744b; }
   .pattern.full { grid-column: 1 / -1; }
+  .pattern-grid { align-items: start; }
+  .pattern-detail { margin-top: 14px; border-top: 1px solid #d9e4ec; padding-top: 10px; }
+  .pattern-detail summary { cursor: pointer; color: #155b94; font-weight: 650; }
+  .pattern-detail h5 { margin: 12px 0 4px; font-size: .88rem; color: #123c72; }
+  .pattern-detail pre { margin: 0; padding: 10px 12px; }
+  .ir-compare { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .pattern.full .ir-compare { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .matrix { width: 100%; border-collapse: collapse; font-size: .87rem; }
   .matrix th { padding: 10px 12px; color: #fff; background: #155b94; text-align: left; }
   .matrix td { padding: 10px 12px; border-bottom: 1px solid #e1e8ef; vertical-align: top; }
@@ -150,6 +157,7 @@
     .card { padding: 23px 18px; }
     .intro-grid, .pattern-grid, .legacy-list { grid-template-columns: 1fr; }
     .pattern.full { grid-column: auto; }
+    .pattern.full .ir-compare { grid-template-columns: minmax(0, 1fr); }
     .pipeline { grid-template-columns: 1fr 1fr; }
     .matrix { display: block; overflow-x: auto; }
   }
@@ -252,6 +260,7 @@
 
     <section class="card" id="patterns">
       <h2>按阶段浏览 Pattern</h2>
+      <p>从目录或关系图跳入时会展开详情。示例为单次改写的 MLIR 摘录，省略部分类型、operand 与临时操作。<code>up</code> 和 <code>down</code> 简写带传播属性的 <code>unrealized_conversion_cast</code>。</p>
       <div class="phase">
         <div class="phase-head"><h3>准备与插标记</h3><span>建立 producer / consumer 的初始地址空间约束</span></div>
         <div class="pattern-grid">
@@ -364,6 +373,7 @@
 
 <footer class="footer">基于 blue 上 AscendNPU-IR 源码与内部笔记整理 · <a href="pass-pipeline.html?q=InsertLoadStoreForMixCV">返回 Pass Pipeline</a></footer>
 
+<script src="mix-cv-pattern-details.js"></script>
 <script>
   document.querySelectorAll('.node[data-target]').forEach(function(node) {
     node.setAttribute('tabindex', '0');
@@ -372,6 +382,7 @@
       const target = document.getElementById(node.dataset.target);
       if (!target) return;
       history.pushState(null, '', '#' + node.dataset.target);
+      revealPatternDetail();
       target.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
     node.addEventListener('click', go);
