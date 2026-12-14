@@ -808,7 +808,9 @@ Before/After EnableMultiBuffer</code></pre>
   var locateLink = document.getElementById('locateLink');
   if (locateLink) locateLink.href = 'pass-pipeline.html?q=' + encodeURIComponent(name);
 
-  if (detailedPasses[name]) {
+  if (name === 'SplitMixKernel') {
+    window.location.replace('splitmixkernel.html' + window.location.hash);
+  } else if (detailedPasses[name]) {
     // 显示完整内容视图
     document.body.classList.remove('tbc-mode');
     document.getElementById('tbcView').style.display = 'none';

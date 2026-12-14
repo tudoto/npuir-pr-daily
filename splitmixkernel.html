@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SplitMixKernel · AscendNPU-IR</title>
+<style>
+:root{color-scheme:light;--ink:#20334b;--muted:#526679;--line:#d7e1eb;--blue:#165a98;--teal:#09685f}
+*{box-sizing:border-box}html{scroll-behavior:smooth;scroll-padding-top:1rem}body{margin:0;background:#edf2f7;color:var(--ink);font:16px/1.7 system-ui,sans-serif}header{background:#152c45;color:#fff;padding:3rem max(5vw,calc((100vw - 1190px)/2)) 2.6rem}header p{max-width:800px;color:#d9e6f3;margin:.35rem 0}h1{font-size:clamp(2rem,6vw,3.7rem);line-height:1.05;margin:.2rem 0 1rem}h2{line-height:1.3;margin:0 0 1rem}h3{margin:0 0 .35rem}a{color:var(--blue)}header a{color:#bfe2ff}main{max-width:1230px;margin:auto;padding:1.5rem;display:grid;grid-template-columns:185px 1fr;gap:1.2rem}nav{position:sticky;top:1.2rem;align-self:start;background:white;border:1px solid var(--line);border-radius:12px;padding:1rem}nav a{display:block;margin:.4rem 0}section{background:white;border:1px solid var(--line);border-radius:14px;padding:1.35rem;margin-bottom:1rem}.lanes,.pair,.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.75rem}.lane{background:#f0f6fc;padding:1rem;border-radius:10px;border-top:4px solid var(--blue)}.lane:nth-child(2){background:#eef8f5;border-color:var(--teal)}.step{background:#fff;border:1px solid var(--line);border-radius:8px;padding:.65rem}.arrow{text-align:center;color:var(--muted);line-height:1.3}.split{font-weight:650}.pair{margin-top:.5rem;text-align:center}.pair span{background:#e8eff8;border-radius:6px}.note,small{color:var(--muted)}code{font-size:.9em;overflow-wrap:anywhere}details{border:1px solid var(--line);border-radius:8px;padding:.6rem .8rem;margin:.55rem 0}summary{cursor:pointer;font-weight:650}details p{margin:.45rem 0}.table-wrap{overflow:auto}table{border-collapse:collapse;width:100%;font-size:.93rem}th,td{vertical-align:top;text-align:left;border-bottom:1px solid var(--line);padding:.55rem .55rem}th{background:#f0f5fa}td:first-child{white-space:nowrap}ul{padding-left:1.35rem}footer{padding:0 1rem 2rem;text-align:center;color:var(--muted)}@media(max-width:740px){main{display:block;padding:.8rem}nav{position:static;margin-bottom:.8rem;display:flex;flex-wrap:wrap;gap:.25rem .85rem}nav strong{width:100%}.lanes,.cards{grid-template-columns:1fr}section{padding:1rem}}
+</style>
+<header>
+<a href="pass-pipeline.html?q=SplitMixKernel">← 返回 Pipeline 总览</a>
+<h1>SplitMixKernel</h1>
+<p>将一个 HIVM MIX kernel 拆成 AIC（Cube）和 AIV（Vector）入口。两侧分别删去对侧计算，同时保留共享缓冲区、同步锚点和必要的控制流。</p>
+<p><small style="color:inherit">源码快照 <a href="https://gitcode.com/Ascend/AscendNPU-IR/commit/d028075e276dc92bc42652bd55c2ea55c1d2e503">upstream/master · d028075e2</a> · 2026-12-12</small></p>
+</header>
+<main>
+<nav aria-label="页面导航"><strong>页面导航</strong><a href="#flow">Pipeline 总览</a><a href="#patterns">处理逻辑与 Pattern</a><a href="#code">源码入口</a><a href="splitmixkernel-issues.html">近期问题</a></nav>
+<div>
+<section id="flow">
+<h2>Pipeline 总览</h2>
+<div class="lanes">
+<div class="lane"><h3>传统 / RegBase · Tensor IR</h3>
+<div class="step">核类型推断 → 跨核搬运 → workspace 规划</div><div class="arrow" aria-hidden="true">↓</div>
+<div class="step">传统路径：跨核同步 → Mark / Hoist TCB<br>RegBase：Mark / Hoist TCB → 跨核同步第一阶段</div><div class="arrow" aria-hidden="true">↓</div>
+<div class="step split"><code>hivm-split-mix-kernel</code><div class="pair"><span>AIC · 过滤 Vector</span><span>AIV · 过滤 Cube</span></div></div><div class="arrow" aria-hidden="true">↓</div>
+<div class="step">内联 scope → 后续 bufferization；启用延迟同步时按锚点在第二阶段回填</div>
+</div>
+<div class="lane"><h3>HIVM V2 · Memref IR</h3>
+<div class="step">MIX 预处理与跨核搬运 → bufferization</div><div class="arrow" aria-hidden="true">↓</div>
+<div class="step">仍在 MIX 上做内存规划与跨核同步；按配置生成 preload</div><div class="arrow" aria-hidden="true">↓</div>
+<div class="step split"><code>hivm-v2-split-kernel</code><div class="pair"><span>AIC · 裁剪对侧操作</span><span>AIV · 裁剪对侧操作</span></div></div><div class="arrow" aria-hidden="true">↓</div>
+<div class="step">各核独立 lowering 与核内同步。TLA affinity 也复用 memref splitter。</div>
+</div>
+</div>
+<p class="note">TCB = tightly coupled buffer（紧耦合缓冲区）。图中省略了通用 canonicalization 和按 target、开关启用的插入点。</p>
+</section>
+<section id="patterns">
+<h2>处理逻辑与 Pattern</h2>
+<details open><summary>拆前准备 · 搬运、TCB 与条件分支</summary>
+<ul>
+<li><code>InsertLoadStoreForMixCV</code> 根据生产者和消费者的地址空间需求布置跨核搬运，如 Fixpipe、Copy 或经 GM 的 Store/Load。</li>
+<li><code>MarkTightlyCoupledBuffer</code> 从 Fixpipe、Copy、L12UB 的目的值追踪 UB/L1 alloc，展开 <code>arith.select</code> 的候选槽位并分配 TCB ID。<code>HoistTightlyCoupledAlloc</code> 沿 for/if/while 和非 preload scope 的逃逸路径外提 alloc 与相关标记，使拆后两侧看到对应的缓冲区。</li>
+<li><code>SplitMixedIfConditionalsPattern</code> 是独立可选的预处理。先给同核 if 打标，再尝试按 then/else 拆，最后尝试按 Cube/Vector 拆。它由独立 pass 驱动。</li>
+</ul></details>
+<details open><summary>Tensor split · 固定归属 → 建立入口 → 过滤并修复 SSA</summary>
+<ul>
+<li><code>splitMixKernel</code> 在完整 MIX 上解析依赖 use 的 flexible core type。<code>SplitKernelUtils</code> 负责 AIC/AIV 入口、命名、host 声明和符号校验。Ascend950 的 1:0 或 0:1 核比校验后沿用单一入口。</li>
+<li><code>filterMixFunc</code> 先按核处理无结果 scope，再后序过滤对侧 op。保留锚点、循环和 preload scope 的结构。若一个块里有明确核归属的操作，且都属于即将被过滤的一侧，则删除该 clone 的通用 pipe barrier。</li>
+<li><code>getOutOperands</code> 优先用 DPS 的 init 或 loop init 接续 SSA。call 尝试恢复写入目标，VF 支持 typed stub；scope/if 尝试沿用外层值或重建 TCB view。保留的 preload scope 继续传递真实 TCB。缺少可转发值时，部分路径才使用 zero 或 <code>tensor.empty</code>。</li>
+</ul></details>
+<details><summary>Tensor split · 拆后清理 Pattern</summary>
+<ul>
+<li>AIC 的 <code>PostCubeReplacement</code> 根据 replacement mark 改写 <code>tensor.extract</code>；<code>FoldEmptyInsertSlice</code> 将空 source 的 insert_slice 转发到目标；<code>RemoveUselessMarkOps</code> 清理非必要空 mark。</li>
+<li><code>RemoveOpWithAttr</code> 清理带指定标签且结果无用途的操作。AIC 清理 <code>to_tensor</code>、load、alloc；AIV 清理 mark、extract。</li>
+</ul></details>
+<details><summary>Memref split · 裁剪与合法性校验</summary>
+<p><code>FilterCoreOps</code> 删除无使用者且无需保留的对侧操作，<code>EraseUnusedBufferMarks</code> 清理仅由 mark 引用的可删除 buffer 定义上的标记。与 SCF/scope canonicalization 一起收敛后，校验对侧结果，保留共享 region、memref 描述和标量循环状态，诊断非法的跨核活结果。</p>
+</details>
+</section>
+<section id="code"><h2>源码入口</h2><ul>
+<li>传统 / RegBase 的 pass 顺序。<a href="https://gitcode.com/Ascend/AscendNPU-IR/blob/d028075e276dc92bc42652bd55c2ea55c1d2e503/bishengir/lib/Dialect/HIVM/Pipelines/HIVMPipelines.cpp">HIVMPipelines.cpp</a> · <a href="https://gitcode.com/Ascend/AscendNPU-IR/blob/d028075e276dc92bc42652bd55c2ea55c1d2e503/bishengir/lib/Dialect/HIVM/Pipelines/regbase/HIVMRegbasePipelines.cpp">HIVMRegbasePipelines.cpp</a></li>
+<li>V2 的阶段划分和最终拆核位置。<a href="https://gitcode.com/Ascend/AscendNPU-IR/blob/d028075e276dc92bc42652bd55c2ea55c1d2e503/bishengir/lib/Dialect/HIVM/Pipelines/v2/HIVMV2Pipelines.cpp">HIVMV2Pipelines.cpp</a></li>
+<li>按核过滤、SSA 替换和共享入口。<a href="https://gitcode.com/Ascend/AscendNPU-IR/blob/d028075e276dc92bc42652bd55c2ea55c1d2e503/bishengir/lib/Dialect/HIVM/Transforms/SplitMixKernel.cpp">Tensor splitter</a> · <a href="https://gitcode.com/Ascend/AscendNPU-IR/blob/d028075e276dc92bc42652bd55c2ea55c1d2e503/bishengir/lib/Dialect/HIVM/Transforms/V2/SplitKernel.cpp">Memref splitter</a> · <a href="https://gitcode.com/Ascend/AscendNPU-IR/blob/d028075e276dc92bc42652bd55c2ea55c1d2e503/bishengir/lib/Dialect/HIVM/Transforms/SplitKernelUtils.cpp">SplitKernelUtils.cpp</a></li>
+</ul></section>
+</div></main>
+<footer>页面结构参考 <a href="https://tudoto.github.io/npuir-pr-daily/insert-load-store-for-mix-cv.html">InsertLoadStoreForMixCV 导览</a></footer>
+</html>
