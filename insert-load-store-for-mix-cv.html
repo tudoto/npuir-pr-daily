@@ -215,6 +215,7 @@
     <section class="card" id="overview">
       <h2>一句话模型：需求传播 + 边界消解</h2>
       <p>MixedCV 中，Cube 通常在 L1 取矩阵输入并在 L0C 产生结果；Vector 则在 UB 中读写。这个 pass 先在值的两端插入 <code>propagate_down</code> 与 <code>propagate_up</code> 标记：前者表示“生产者能提供什么”，后者表示“消费者需要什么”。标记相遇后，才生成 <code>load</code>、<code>store</code>、<code>copy</code> 或 <code>fixpipe</code>。</p>
+      <p class="callout"><strong>Legacy 就是以前写的那套直接匹配算法。</strong>现在有了基于 Propagation 的新算法，但旧算法还保留在同一个 Pass 里面，部分编译场景仍然使用它。</p>
       <div class="intro-grid">
         <div class="metric"><strong>5 + 1</strong><span>传播轮次：L0C → LOCAL → UB → L1 → ALL，克隆后再跑一次 ALL</span></div>
         <div class="metric"><strong>3 层</strong><span>标记插入、双向传播、物化消解</span></div>
