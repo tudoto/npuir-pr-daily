@@ -1032,19 +1032,19 @@
           </div>
           <p class="pass-brief">为矩阵结果补充 fixpipe 路径，并把可融合的量化、缩放或格式处理并入现有 fixpipe。它减少额外搬运和独立向量计算。pipeline 前后各运行一次，以覆盖 tiling 新产生的模式。</p>
         </a>
-        <a class="pass-card" href="insert-load-store-for-mix-cv.html">
+        <a class="pass-card" href="insert-load-store-for-mix-cv.html#dispatch">
           <div class="pass-card-header">
             <code class="pass-name">InsertLoadStoreForMixCV</code>
-            <span class="tag tag-default">默认</span>
+            <span class="tag tag-cond">分支选择</span>
           </div>
-          <p class="pass-brief">在 Cube 与 Vector 跨核交互处显式插入 load/store。标量跨核传递也被转成清晰的内存通信。非 MixedCV 输入上大部分模式会自然无操作。</p>
+          <p class="pass-brief">普通 HIVM 在自动管理 CV Workspace 时运行两轮 MixCV。非 Triton 强制走 Legacy。Triton 默认沿 SSA 和控制流传播地址空间约束，生成搬运指令，再在内部调用 Scalar。</p>
         </a>
-        <a class="pass-card" href="pass-detail.html?name=InsertLoadStoreForScalar">
+        <a class="pass-card" href="insert-load-store-for-mix-cv.html#scalar">
           <div class="pass-card-header">
             <code class="pass-name">InsertLoadStoreForScalar</code>
-            <span class="tag tag-default">默认</span>
+            <span class="tag tag-cond">条件</span>
           </div>
-          <p class="pass-brief">在 Cube 与 Vector 跨核交互处显式插入 load/store。标量跨核传递也被转成清晰的内存通信。非 MixedCV 输入上大部分模式会自然无操作。</p>
+          <p class="pass-brief">普通 HIVM 仅在非 Legacy 的 MixCV 后追加此 Pass。入口和导出设备函数已在 MixCV 内处理过，外层还可处理被跳过的普通函数。</p>
         </a>
         <a class="pass-card" href="pass-detail.html?name=InsertConvertLayout">
           <div class="pass-card-header">
@@ -2584,12 +2584,12 @@
           </div>
           <p class="pass-brief">显式建立 tightly-coupled buffer，让两类核心通过受控的 L1/UB/TCB 路径交换数据。</p>
         </a>
-                            <a class="pass-card" href="pass-detail.html?name=InsertLoadStoreForScalar">
+                            <a class="pass-card" href="insert-load-store-for-mix-cv.html#dispatch">
           <div class="pass-card-header">
             <code class="pass-name">InsertLoadStoreForScalar</code>
-            <span class="tag tag-default">默认</span>
+            <span class="tag tag-cond">非 Triton</span>
           </div>
-          <p class="pass-brief">把标量跨核传递转成清晰的内存通信。</p>
+          <p class="pass-brief">A5 RegBase 非 Triton 路径在 InsertCVTightCoupledBuffer 后独立处理 Vector → Cube 标量。Triton 改走 MixCV，默认由其内部调用 Scalar。</p>
         </a>
                           </div>
                         </div>

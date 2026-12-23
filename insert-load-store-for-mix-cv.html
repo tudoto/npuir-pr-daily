@@ -81,6 +81,8 @@
     content: ""; position: absolute; top: 50%; right: -10px; width: 10px; height: 2px; background: #70a4c6;
   }
   .pipeline .step { display: block; color: #56809f; font-size: .74rem; }
+  .card { overflow-wrap: anywhere; }
+  #dispatch table { min-width: 620px; }
   .pipeline code { display: block; margin: 5px 0; color: #0f5ea8; font-size: .79rem; font-weight: 700; }
   .pipeline small { display: block; color: #66788b; font-size: .72rem; line-height: 1.35; }
   .pipeline a:hover { border-color: #18a36b; background: #effaf6; transform: translateY(-2px); }
@@ -168,13 +170,13 @@
   <div class="hero-inner">
     <div class="eyebrow">HIVM · MixedCV · Data movement</div>
     <h1>InsertLoadStoreForMixCV</h1>
-    <p class="lead">它不是简单地“看到 Cube 和 Vector 就插 load/store”，而是先把生产端能力与消费端需求编码成临时标记，沿 SSA 与控制流传播，再在最合适的边界把差异物化为真实搬运。</p>
+    <p class="lead">张量跨核时，传播式 MixCV 沿 SSA 和控制流追踪地址空间，在供需不一致的位置生成搬运指令。若 Vector 提取的标量被 Cube 使用，收尾的 Scalar Pass 会单独处理这条依赖。</p>
     <div class="hero-actions">
       <a href="pass-pipeline.html?q=InsertLoadStoreForMixCV">在 Pipeline 中定位</a>
       <a href="#pattern-map">浏览 Pattern 关系</a>
       <a href="index.html">返回日报首页</a>
     </div>
-    <div class="baseline">源码基线：blue <code>5efe5aebf</code> · 整理日期：2026-12-10 · 默认路径 <code>enable-legacy=false</code></div>
+    <div class="baseline">源码基线：blue2 · origin/master <code>b4525d2f5</code> · Pass 选项默认值 <code>enable-legacy=false</code></div>
   </div>
 </header>
 
@@ -183,6 +185,8 @@
     <h2>页面导航</h2>
     <ul>
       <li><a href="#overview">核心模型</a></li>
+      <li><a href="#dispatch">各条 Pipeline 如何调用</a></li>
+      <li><a href="#scalar">标量跨核示例</a></li>
       <li><a href="#execution">执行层级</a></li>
       <li><a href="#pattern-map">Pattern 关系图</a></li>
       <li class="phase-label">准备与插标记</li>
@@ -219,15 +223,44 @@
       <div class="callout" style="margin-top:18px"><strong>关键直觉：</strong>传播的价值在于把搬运位置从局部 producer/consumer 之间，移动到能覆盖共同控制流的边界；例如两个 <code>scf.if</code> 分支都产出 L0C 时，可在汇合后只插一次 Fixpipe。</div>
     </section>
 
+    <section class="card" id="dispatch">
+      <h2>哪些路径会调用 InsertLoadStoreForScalar？</h2>
+      <p>先看 Pipeline 选择了哪种实现。表中每行表示一次 CV 通信阶段。<strong>内部</strong>指 MixCV 在返回前运行 Scalar，<strong>外层</strong>指 Pipeline 单独添加 Scalar。Legacy 使用自己的同名改写规则。</p>
+      <div style="overflow-x:auto"><table class="matrix">
+        <thead><tr><th>Pipeline</th><th>编译条件</th><th>本轮执行顺序</th><th>独立 Scalar Pass</th></tr></thead>
+        <tbody>
+          <tr><td>普通 HIVM</td><td>Triton，默认</td><td>传播式 MixCV → Scalar</td><td>内部 + 外层</td></tr>
+          <tr><td>普通 HIVM</td><td>非 Triton，或指定 Legacy</td><td>Legacy MixCV</td><td>无</td></tr>
+          <tr><td>RegBase</td><td>Triton，所有目标</td><td>MixCV，按选项选择实现</td><td>传播式仅内部，Legacy 无</td></tr>
+          <tr><td>RegBase</td><td>非 Triton，Ascend 950</td><td>InferBufferSizeFromSlice → InsertCVTightCoupledBuffer → Scalar</td><td>仅外层，跳过 MixCV</td></tr>
+          <tr><td>RegBase</td><td>非 Triton，其他目标</td><td>MixCV → Scalar</td><td>传播式内部 + 外层，Legacy 仅外层</td></tr>
+          <tr><td>HIVM V2</td><td>固定关闭 Legacy</td><td>InsertCVTightCoupledBuffer → 传播式 MixCV</td><td>仅内部</td></tr>
+        </tbody>
+      </table></div>
+      <p>普通 HIVM 和 RegBase 各安排两轮，中间会做分块、矩阵运算归一化和 Fixpipe 改写。普通 HIVM 设置 <code>disableAutoCVWorkSpaceManage</code> 后跳过两轮。编译选项 <code>--enable-legacy-insert-load-store-for-mix-cv</code> 默认关闭，但普通 HIVM 的非 Triton 分支会强制开启。</p>
+      <p class="warning callout"><strong>看到两次 Scalar 时，先看函数类型。</strong>传播式 MixCV 只处理设备入口和导出的设备函数。其他函数在 <code>isCompilationRoot</code> 检查处返回，外层 Scalar 仍可处理它们。对已执行内部 Scalar 的函数，紧接着的外层调用通常不会重复插入 store，因为第一次已清除提取操作的核型标记。</p>
+    </section>
+
+    <section class="card" id="scalar">
+      <h2>标量如何从 Vector 传给 Cube？</h2>
+      <p><code>InsertLoadStoreForScalar</code> 在含 <code>hivm.hir.mmadL1</code> 的函数中启用 <code>DuplicateTensorExtractForCube</code>。它检查 <code>tensor.extract</code> 的来源、VECTOR 标记和下游 Cube 用户，并跳过已访问的提取及特定搬运循环。</p>
+      <p>以测试 <code>@extract_i1_for_cube_init</code> 为例，Vector 比较产生 16 × 16 个布尔值，Cube 只需要其中一个作为初始化条件。Store 不支持 i1，因此只搬运一个 i8。</p>
+      <pre style="overflow:auto"><code>Vector   vcmp → tensor.extract → extui i1 → i8
+         tensor.insert → tensor&lt;1xi8&gt; → hivm.hir.store
+GM       Workspace 中的单元素张量
+Cube     tensor.extract → trunci i8 → i1 → MMAD 初始化条件</code></pre>
+      <p>改写用 <code>annotation.mark</code> 记录原值与新值的对应关系。Pass 最后清除所有 <code>tensor.extract</code> 的 <code>hivm.tcore_type</code>，即使函数中没有 MMAD 也会清理。排查时可对照 <code>hivm.inserted-store</code> 和 <code>replacementLabel</code>。</p>
+    </section>
+
     <section class="card" id="execution">
       <h2>runOnOperation 的执行层级</h2>
       <div class="pipeline">
         <a href="#add-convert-layout"><span class="step">可选准备</span><code>addConvertLayoutUBToL1</code><small>TCB 路径先补布局转换</small></a>
         <a href="#insert-propagation"><span class="step">阶段一</span><code>insertPropagationOp</code><small>参数先标 GM，再按 op 插入需求</small></a>
         <a href="#propagate-up"><span class="step">阶段二</span><code>propagateAndResolve</code><small>分步传播并同步消解</small></a>
-        <a href="#clone-multi-space"><span class="step">阶段三</span><code>CloneMultiple…</code><small>拆开共享但需求不同的路径</small></a>
-        <a href="#debug"><span class="step">阶段四</span><code>setCoreType + canonicalize</code><small>回填核型并清理临时 IR</small></a>
-        <a href="#debug"><span class="step">收尾</span><code>InsertLoadStoreForScalar</code><small>处理 tensor.extract 跨核标量</small></a>
+        <a href="#clone-multi-space"><span class="step">阶段三</span><code>CloneMultiple…</code><small>在 propagateAndResolve 内拆分多空间路径，再跑 ALL</small></a>
+        <a href="#debug"><span class="step">阶段四</span><code>verifyPropagation → setOperationsCoreType</code><small>校验后回填核型，再运行 ExtendedCanonicalizer</small></a>
+        <a href="#scalar"><span class="step">收尾</span><code>InsertLoadStoreForScalar</code><small>处理 tensor.extract 跨核标量</small></a>
       </div>
       <p class="warning callout"><strong>分流点：</strong>若 <code>enable-legacy=true</code>，pass 会在入口直接转到 <code>runLegacyInsertLoadStoreForMixCV()</code>，不会进入下面的传播式 pattern 图。</p>
     </section>
@@ -289,7 +322,7 @@
       <div class="phase">
         <div class="phase-head"><h3>消解与收敛</h3><span>将相邻 Down → Up 变成真实数据搬运</span></div>
         <div class="pattern-grid">
-          <article class="pattern" id="resolve"><div class="kind">默认消解 · benefit 10</div><h4>ResolvePropagationPattern</h4><p>匹配相邻的 Down→Up 标记，按地址空间和 core type 分派：GM→local 插 Load；local→GM 插 Store；UB↔L1 通常经 GM 的 Store+Load；L0C→UB 在 mem-based 路径用 Fixpipe 到 GM 再 Load；带 <code>CUBE_AND_VECTOR</code> 的局部需求合并地址空间集合。</p><div class="links"><a href="#decision-matrix">查看决策矩阵</a><a href="#remove-redundant">清理标记链</a></div></article>
+          <article class="pattern" id="resolve"><div class="kind">默认消解 · benefit 10</div><h4>ResolvePropagationPattern</h4><p>匹配相邻的 Down→Up 标记，按地址空间和 core type 分派：GM→local 插 Load；local→GM 插 Store；UB↔L1 通常经 GM 的 Store+Load；L0C→UB 在 mem-based 路径用 Fixpipe 到 GM 再 Load；遇到 <code>CUBE_AND_VECTOR</code> 时优先合并候选空间，即使另一端包含 GM，也不提前按单一目标插入 Load 或 Store。</p><div class="links"><a href="#decision-matrix">查看决策矩阵</a><a href="#remove-redundant">清理标记链</a></div></article>
           <article class="pattern" id="tcb-resolve"><div class="kind">TCB 消解 · benefit 11</div><h4>TightCoupledBufferResolvePropagationPattern</h4><p>比默认消解优先。L0C→UB 可直接生成目标为 UB 的 Fixpipe；L0C→L1 用 Fixpipe；UB→L1 用 <code>hivm.copy</code>；L1→UB 仍经 GM。若已有 Fixpipe 且下游需要 UB，则重建到紧耦合 buffer 的 Fixpipe 路径。</p><div class="links"><a href="#tcb-insertion">来源：TCB 标记</a><a href="#decision-matrix">对比默认路径</a></div></article>
           <article class="pattern" id="remove-redundant"><div class="kind">标记清理 · benefit 0</div><h4>RemoveRedundantPropagationPattern</h4><p>把 <code>Down → Up → Down → Up</code> 中间可证明冗余的一对折叠掉。它只清理临时标记结构，不代替地址空间冲突的真实消解。</p><div class="links"><a href="#resolve">与消解同轮运行</a></div></article>
           <article class="pattern" id="clone-multi-space"><div class="kind">路径拆分 · benefit 20</div><h4>CloneMultipleAddressSpaceOperation</h4><p>当同一 op 的结果被不同地址空间需求共享时，尝试克隆 op，让不同 consumer 获得独立路径。克隆阶段关闭 folding；完成后再跑一次 ALL，使新路径继续传播并最终消解。</p><div class="links"><a href="#propagate-up">重新 ALL 传播</a><a href="#resolve">最终消解</a></div></article>
@@ -299,6 +332,7 @@
 
     <section class="card" id="decision-matrix">
       <h2>搬运决策矩阵</h2>
+      <p>MixCV 优先读取模块目标，缺失时使用 Pass 的 target。关闭 TCB 后一律走通用路径。开启时，DavC310 仅对显式 1∶1 配比禁用 TCB，Dav920R1 则仅对显式 1∶1 启用，其他架构不启用。此判断只控制 MixCV 内部的 TCB 规则。</p>
       <table class="matrix">
         <thead><tr><th>生产端 → 消费端</th><th>默认路径</th><th>TCB 可用时</th><th>主要 Pattern</th></tr></thead>
         <tbody>
@@ -360,12 +394,14 @@
           <tr><td>scalar 收尾</td><td><code>tensor.extract</code> 的 Vector→Cube 标量传递</td><td>不要把标量问题误判为张量传播失败</td></tr>
         </tbody>
       </table>
-      <p>源码仅在 <code>LLVM_DEBUG</code> 下调用 <code>verifyPropagation()</code>。调试构建中可结合 debug type <code>insert-load-store-insert-propagation</code> 与 <code>insert-load-store-resolve-propagation</code> 观察每轮变化。</p>
+      <p>传播式路径在回填核型前调用 <code>verifyPropagation()</code>，校验失败会终止 Pass。调试构建中可结合 debug type <code>insert-load-store-insert-propagation</code> 与 <code>insert-load-store-resolve-propagation</code> 观察每轮变化。</p>
     </section>
 
     <section class="card" id="sources">
       <h2>代码导航</h2>
       <ul class="source-list">
+        <li>调度入口（相对 <code>bishengir/lib/Dialect/HIVM/Pipelines/</code>）：<code>HIVMPipelines.cpp</code>、<code>regbase/HIVMRegbasePipelines.cpp</code>、<code>v2/HIVMV2Pipelines.cpp</code></li>
+        <li>标量处理：<code>bishengir/lib/Dialect/HIVM/Transforms/InsertLoadStoreForScalar.cpp</code> · 用例：<code>bishengir/test/Dialect/HIVM/insert-load-store-for-scalar.mlir</code></li>
         <li>Pass 入口、legacy patterns、传播轮次、TCB 前置布局：<code>bishengir/lib/Dialect/HIVM/Transforms/InsertLoadStoreForMixCV.cpp</code></li>
         <li>初始约束：<code>.../InsertLoadStoreForMixCV/InsertPropagation.cpp</code> 与 <code>InsertPropagation.h</code></li>
         <li>SSA / RegionBranch 传播：<code>.../InsertLoadStoreForMixCV/PropagateOp.cpp</code> 与 <code>PropagateOp.h</code></li>
@@ -377,7 +413,7 @@
   </main>
 </div>
 
-<footer class="footer">基于 blue 上 AscendNPU-IR 源码与内部笔记整理 · <a href="pass-pipeline.html?q=InsertLoadStoreForMixCV">返回 Pass Pipeline</a></footer>
+<footer class="footer">基于 blue2 上 AscendNPU-IR 源码与内部笔记整理 · <a href="pass-pipeline.html?q=InsertLoadStoreForMixCV">返回 Pass Pipeline</a></footer>
 
 <script src="mix-cv-pattern-details.js"></script>
 <script>
