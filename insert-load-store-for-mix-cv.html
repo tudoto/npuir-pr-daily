@@ -318,66 +318,70 @@
 
     <section class="card" id="scalar">
       <h2>标量如何从 Vector 传给 Cube？</h2>
-      <p>在 <code>@extract_i1_for_cube_init</code> 中，Vector 比较两个 16 × 16 的张量，Cube 只需要左上角的比较结果来决定 MMAD 是否初始化累加器。沿着这个 <code>i1</code> 值，就能看出为什么需要一次跨核搬运。</p>
-      <h3>1. 原始 IR 的问题在哪里？</h3>
-      <pre><code>// Vector：逐元素比较，取出第 [0, 0] 个布尔值
-%cmp = hivm.hir.vcmp
-    ins(%arg0, %arg1 : tensor&lt;16x16xf16&gt;, tensor&lt;16x16xf16&gt;)
-    outs(%cmp_empty : tensor&lt;16x16xi1&gt;) compare_mode = &lt;lt&gt; -&gt; tensor&lt;16x16xi1&gt;
-%cond = tensor.extract %cmp[%c0, %c0]
-    {hivm.tcore_type = #hivm.tcore_type&lt;VECTOR&gt;} : tensor&lt;16x16xi1&gt;
+      <p>假设 Vector 算出 16 个数，Cube 只用第一个数决定循环跑几次。比如第一个数是 <strong>3</strong>，那么 Cube 就要执行 3 次矩阵乘。这个循环上界从头到尾都是 <code>i8</code>。</p>
+      <p class="callout"><strong>Vector 取出 3 → 写入 GM Workspace → Cube 读回 3。</strong>跨核只传这一个字节，无需搬运整个张量，也无需类型转换。</p>
+      <h3>1. 原始 IR 缺了什么？</h3>
+      <p>下面用最小示例 <code>@extract_i8_for_cube_loop</code> 展示关键操作，省略常量定义和矩阵乘参数。</p>
+      <pre><code>// Vector：两个向量相加，取第一个元素
+%counts = hivm.hir.vadd ins(%a, %b : tensor&lt;16xi8&gt;, tensor&lt;16xi8&gt;)
+    outs(%empty : tensor&lt;16xi8&gt;) -&gt; tensor&lt;16xi8&gt;
+%n = tensor.extract %counts[%c0]
+    {hivm.tcore_type = #hivm.tcore_type&lt;VECTOR&gt;} : tensor&lt;16xi8&gt;
 
-// Cube：第三个输入直接引用 Vector 提取的 %cond
-%res = hivm.hir.mmadL1
-    ins(%lhs, %rhs, %cond, %c16, %c16, %c16 :
+// Cube：循环上界直接引用 Vector 产生的 %n
+scf.for %k = %zero to %n step %one : i8 {
+  %r = hivm.hir.mmadL1 ...
+  ...
+}</code></pre>
+      <p>同一个函数里能直接引用 <code>%n</code>。分核后，Cube 无法直接读取 Vector 的局部值。这里缺少的是一条让两边都能访问这个数的传递路径。</p>
+      <h3>2. 改写后的 IR 怎么传这个数？</h3>
+      <p><code>InsertLoadStoreForScalar</code> 发现 <code>%n</code> 控制着包含 <code>mmadL1</code> 的循环，于是为它分配一个单元素 Workspace。下方节选自实际输出，为方便阅读，重命名了变量、调整了独立操作的顺序并省略部分标记。</p>
+      <pre><code>// Vector：把 %n 放进只有一个元素的张量
+%n = tensor.extract %counts[%c0] : tensor&lt;16xi8&gt;
+%slot = tensor.empty() : tensor&lt;1xi8&gt;
+%oneValue = tensor.insert %n into %slot[%c0] : tensor&lt;1xi8&gt;
+
+// Vector：把这一个元素写入 GM Workspace
+%buf = memref_ext.alloc_workspace() : memref&lt;1xi8&gt;
+%ws = bufferization.to_tensor %buf restrict writable : memref&lt;1xi8&gt;
+%stored = hivm.hir.store ins(%oneValue : tensor&lt;1xi8&gt;)
+    outs(%ws : tensor&lt;1xi8&gt;) {"hivm.inserted-store"} -&gt; tensor&lt;1xi8&gt;
+
+// 为 Cube 准备读回值，记录 %n → %cubeN
+%cubeN = tensor.extract %stored[%c0] : tensor&lt;1xi8&gt;
+annotation.mark %n {"DuplicateTensorExtractForCube::replacementLabel" = 1 : i32}
+    keys = [] values = [%cubeN : i8] : i8</code></pre>
+      <p><code>tensor.insert</code> 只是把标量装进单元素张量，方便 <code>hivm.hir.store</code> 写入。此时循环仍使用 <code>%n</code>。随后 <code>SplitMixKernel</code> 的 <code>PostCubeReplacement</code> 根据标记替换 Cube 侧的循环上界。</p>
+      <pre><code>// 分核前
+scf.for %k = %zero to %n     step %one : i8 { ... }
+// 分核后，Cube 使用从 Workspace 读回的值
+scf.for %k = %zero to %cubeN step %one : i8 { ... }</code></pre>
+      <h3>3. 跳过这步会怎样？</h3>
+      <p>如果没有这次搬运，也没有其他跨核传递路径，Vector 算出的 3 就到不了 Cube。分核时没有 <code>%cubeN</code> 可以替换 <code>%n</code>，编译器可能无法生成合法的 Cube 循环。若运行时读到错误的上界，矩阵乘的执行次数就可能出错。</p>
+      <details><summary>查看最小示例的完整输入和复现命令</summary>
+        <p>将以下内容保存为 <code>cube-loop.mlir</code>。这个示例只验证 Scalar 改写，矩阵乘的初始化参数固定为常量。</p>
+        <pre><code>func.func @extract_i8_for_cube_loop(%a: tensor&lt;16xi8&gt;, %b: tensor&lt;16xi8&gt;,
+    %lhs: tensor&lt;16x16xf16&gt;, %rhs: tensor&lt;16x16xf16&gt;,
+    %out: memref&lt;16x16xf32&gt;) {
+  %c0 = arith.constant 0 : index
+  %c16 = arith.constant 16 : index
+  %zero = arith.constant 0 : i8
+  %one = arith.constant 1 : i8
+  %init = arith.constant true
+  %empty = tensor.empty() : tensor&lt;16xi8&gt;
+  %counts = hivm.hir.vadd ins(%a, %b : tensor&lt;16xi8&gt;, tensor&lt;16xi8&gt;)
+      outs(%empty : tensor&lt;16xi8&gt;) -&gt; tensor&lt;16xi8&gt;
+  %n = tensor.extract %counts[%c0] {hivm.tcore_type = #hivm.tcore_type&lt;VECTOR&gt;} : tensor&lt;16xi8&gt;
+  scf.for %k = %zero to %n step %one : i8 {
+    %dst = tensor.empty() : tensor&lt;16x16xf32&gt;
+    %r = hivm.hir.mmadL1 ins(%lhs, %rhs, %init, %c16, %c16, %c16 :
         tensor&lt;16x16xf16&gt;, tensor&lt;16x16xf16&gt;, i1, index, index, index)
-    outs(%cube_empty : tensor&lt;16x16xf32&gt;) -&gt; tensor&lt;16x16xf32&gt;</code></pre>
-      <p>在同一个函数里，<code>%cond</code> 的定义和使用可以直接连起来。分核后，<code>vcmp</code> 在 Vector 上执行，<code>mmadL1</code> 在 Cube 上执行。<strong>SSA 引用只描述了谁使用这个值，没有把值从一个核送到另一个核。</strong>到达 MMAD 时，第三个输入已经是标量，单靠张量的地址空间传播无法补上这次传递。</p>
-
-      <h3>2. 改写后，Cube 从哪里取得条件？</h3>
-      <p><strong>第一步，Scalar 建立传递路径。</strong>下面节选自 <code>bishengir-opt</code> 的实际输出，保留输出中的 SSA 编号，省略无关操作和访问标记。原来的 <code>%cmp</code> 对应 <code>%1</code>，<code>%cond</code> 对应 <code>%extracted</code>。</p>
-      <pre><code>// Vector：Store 不支持 i1，将 false / true 扩展为 i8 的 0 / 1
-%extracted = tensor.extract %1[%c0, %c0] : tensor&lt;16x16xi1&gt;
-%2 = arith.extui %extracted : i1 to i8
-
-// 只把这一个元素写入 GM Workspace
-%3 = memref_ext.alloc_workspace() : memref&lt;1xi8&gt;
-%4 = bufferization.to_tensor %3 restrict writable : memref&lt;1xi8&gt;
-%5 = tensor.empty() : tensor&lt;1xi8&gt;
-%inserted = tensor.insert %2 into %5[%c0] : tensor&lt;1xi8&gt;
-%6 = hivm.hir.store ins(%inserted : tensor&lt;1xi8&gt;) outs(%4 : tensor&lt;1xi8&gt;)
-    {"hivm.inserted-store"} -&gt; tensor&lt;1xi8&gt;
-annotation.mark %6 {hivm.tcore_type = #hivm.tcore_type&lt;VECTOR&gt;} : tensor&lt;1xi8&gt;
-
-// 为 Cube 准备一条从 Workspace 重新取值的路径
-%extracted_0 = tensor.extract %6[%c0]
-    {"DuplicateTensorExtractForCube::newExtractLabel" = 1 : i32} : tensor&lt;1xi8&gt;
-%7 = arith.trunci %extracted_0 : i8 to i1
-
-// 记录替换关系：%extracted → %7
-annotation.mark %extracted
-    {"DuplicateTensorExtractForCube::replacementLabel" = 1 : i32}
-    keys = [] values = [%7 : i1] : i1
-
-// 此时 MMAD 仍使用旧值
-%9 = hivm.hir.mmadL1
-    ins(%arg2, %arg3, %extracted, %c16, %c16, %c16 :
-        tensor&lt;16x16xf16&gt;, tensor&lt;16x16xf16&gt;, i1, index, index, index)
-    outs(%8 : tensor&lt;16x16xf32&gt;) -&gt; tensor&lt;16x16xf32&gt;</code></pre>
-      <p><strong>第二步，SplitMixKernel 在 Cube 侧替换输入。</strong>Vector 还需要原值来执行写入。分核后，<code>PostCubeReplacement</code> 读取 <code>replacementLabel</code>，在 Cube 函数中将旧值的使用替换为新值。下图沿用上面的变量名，仅示意第三个输入的变化。</p>
-      <pre><code>// Scalar 刚结束
-hivm.hir.mmadL1 ins(%arg2, %arg3, %extracted, ...)
-// Cube 侧完成替换后
-hivm.hir.mmadL1 ins(%arg2, %arg3, %7, ...)</code></pre>
-
-      <h3>3. 跳过这次处理会怎样？</h3>
-      <p>假设左上角满足 <code>%arg0[0,0] &lt; %arg1[0,0]</code>，Vector 得到 <code>true</code>。正常情况下，Vector 写入 <code>1</code>，Cube 读回后还原为 <code>true</code>。跳过 Scalar 且没有其他传递路径时，Workspace 中没有这次写入，Cube 侧也没有可替换的 <code>%7</code>。</p>
-      <p class="warning callout"><strong>直接后果是 Cube 拿不到 Vector 算出的初始化条件。</strong>如果该依赖未能合法降级，编译可能失败。如果生成的代码使用了错误条件，MMAD 可能在应该初始化时保留旧累加值，或在应该继续累加时清空已有结果。具体表现取决于后续降级，这个单 Pass 测试只验证 IR 改写。</p>
-      <details><summary>复现改写并核对源码</summary>
-        <pre><code>f=bishengir/test/Dialect/HIVM/insert-load-store-for-scalar.mlir
-build/bin/bishengir-opt -hivm-insert-load-store-for-scalar "$f" \
-  -split-input-file -verify-diagnostics --canonicalize-ext</code></pre>
-        <p>查看第一个函数 <code>@extract_i1_for_cube_init</code>。写入和标记见 <code>InsertLoadStoreForScalar.cpp</code> 的 <code>DuplicateTensorExtractForCube</code>，分核替换见 <code>SplitMixKernel.cpp</code> 的 <code>PostCubeReplacement</code>。</p>
+        outs(%dst : tensor&lt;16x16xf32&gt;) -&gt; tensor&lt;16x16xf32&gt;
+    hivm.hir.store ins(%r : tensor&lt;16x16xf32&gt;) outs(%out : memref&lt;16x16xf32&gt;)
+  }
+  return
+}</code></pre>
+        <pre><code>build/bin/bishengir-opt -hivm-insert-load-store-for-scalar --canonicalize-ext cube-loop.mlir</code></pre>
       </details>
     </section>
 
