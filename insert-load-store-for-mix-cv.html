@@ -164,11 +164,19 @@
     .matrix { display: block; overflow-x: auto; }
   }
 
-  .arch { margin: 18px 0 0; padding: 0; list-style: none; }
-  .arch li { padding: 10px 12px; border-bottom: 1px solid #e3ebf3; line-height: 1.5; }
-  .arch .depth1 { margin-left: 14px; border-left: 2px solid #b6cce3; }
-  .arch .depth2, .arch .depth3 { margin-left: 40px; border-left: 2px solid #b8dfd2; }
-  .arch .depth3 { margin-left: 66px; }
+  .arch-tools { display:flex; align-items:center; flex-wrap:wrap; gap:7px; margin:20px 0 10px; }
+  .arch-tools strong { margin-right:auto; color:#173a61; }
+  .arch-tools button { border:1px solid #bfd5e7; border-radius:6px; padding:7px 10px; color:#145887; background:white; cursor:pointer; }
+  .arch-tools button:hover, .arch summary:hover { background:#e1effc; }
+  .arch { border:1px solid #dce7f2; border-radius:9px; overflow-wrap:anywhere; }
+  .arch summary, .arch .leaf { display:block; position:relative; padding:10px 12px 10px 32px; border-bottom:1px solid #e3ebf3; line-height:1.5; }
+  .arch summary { cursor:pointer; list-style:none; }
+  .arch summary::-webkit-details-marker { display:none; }
+  .arch summary::before { content:""; position:absolute; top:17px; left:12px; width:7px; height:7px; border:solid #236da3; border-width:0 2px 2px 0; transform:rotate(-45deg); }
+  .arch details[open] > summary::before { transform:rotate(45deg); }
+  .arch .children { margin-left:16px; border-left:2px solid #c9deef; }
+  .arch .leaf::before { content:""; position:absolute; left:0; top:21px; width:21px; border-top:2px solid #c9deef; }
+  .arch code { white-space:normal; }
   .arch .pass { background: #eff6ff; }
   .arch b { display: inline-block; min-width: 64px; margin-right: 9px; border-radius: 5px; background: #e9edf3; color: #475569; font-size: 12px; text-align: center; }
   .arch .pass b { background: #18599c; color: white; }
@@ -177,9 +185,8 @@
   .arch a code { color: #075f9e; text-decoration: underline; text-underline-offset: 3px; }
   .arch span { display: block; margin-left: 73px; font-size: .89rem; color: #46596f; }
   @media (max-width: 640px) {
-    .arch .depth1 { margin-left: 5px; }
-    .arch .depth2 { margin-left: 14px; }
-    .arch .depth3 { margin-left: 23px; }
+    .arch .children { margin-left:8px; }
+    .arch-tools strong { width:100%; }
     .arch span { margin: 5px 0 0; }
     .arch code { display: block; margin-top: 4px; }
   }
@@ -247,35 +254,44 @@
     <section class="card" id="execution">
       <h2>新版架构里，哪些是 Pass，哪些是 Pattern？</h2>
       <p><strong>MixCV 是外层 Pass，内部最多运行三个子 Pass。</strong>非 RegBase 路径先运行 ReplicateOutEmptyTensor，收尾依次运行 ExtendedCanonicalizer 和 InsertLoadStoreForScalar。中间的传播与消解由 MixCV 的成员函数直接调度 Pattern。</p>
-      <p>缩进表示调用或注册关系。<strong>Pass</strong> 由 PassManager 运行，<strong>函数</strong>组织步骤或执行检查，<strong>Pattern</strong> 匹配并改写 IR。同组 Pattern 按匹配情况触发，列表顺序不代表执行顺序。点击带下划线的名称可查看细节。</p>
-      <ul class="arch">
-        <li class="depth0 pass"><b>Pass</b><code>InsertLoadStoreForMixCV</code><span>在设备入口和导出的设备函数上协调张量搬运与标量跨核传递。</span></li>
-        <li class="depth1 helper"><b>函数</b><code>addConvertLayoutUBToL1</code><span>启用 TCB 时，先为 UB 到 L1 的直接搬运准备布局转换。</span></li>
-        <li class="depth2 pattern"><b>Pattern</b><a href="#add-convert-layout"><code>AddConvertLayoutUBToL1&lt;OpType&gt;</code></a><span>沿普通 MMAD 的输入追踪生产者，按需插入布局转换。</span></li>
-        <li class="depth2 pattern"><b>Pattern</b><a href="#add-convert-layout"><code>AddConvertLayoutUBToL1&lt;OpType,BatchMmadL1Op&gt;</code></a><span>对批量 MMAD 的输入执行保留批次维度的布局转换。</span></li>
-        <li class="depth1 pass"><b>Pass</b><code>ReplicateOutEmptyTensor</code><span>不支持 RegBase MixedCV 时，拆开多处共享的输出初始张量。</span></li>
-        <li class="depth2 pattern"><b>Pattern</b><code>ReplicateEmptyOutPattern</code><span>同一个 tensor.empty 被多个 DPS 初始化操作数引用时，为每个初始化位置各复制一份。</span></li>
-        <li class="depth1 helper"><b>函数</b><code>insertPropagationOp</code><span>先给有形状的函数参数标上 Down(GM)，再按算子插入生产端与消费端约束。</span></li>
-        <li class="depth2 pattern"><b>Pattern</b><a href="#insert-propagation"><code>InsertPropagationPattern</code></a><span>根据算子语义标记输入需要的空间和输出提供的空间。</span></li>
-        <li class="depth2 pattern"><b>Pattern</b><a href="#a5-insertion"><code>A5InsertionPattern</code></a><span>支持 RegBase 时，为 VF 调用、间接加载等算子补充专用的核型与空间约束。</span></li>
-        <li class="depth2 pattern"><b>Pattern</b><a href="#tcb-insertion"><code>TightCoupledBufferInsertionPattern</code></a><span>启用 TCB 时，为仍有用户的 Fixpipe 目标和结果保留 Cube 与 Vector 两种选择。</span></li>
-        <li class="depth1 helper"><b>函数</b><code>propagateAndResolve</code><span>依次运行 L0C、LOCAL、UB、L1、ALL 五轮，拆分多空间路径后再运行一轮 ALL。</span></li>
-        <li class="depth2 helper"><b>函数</b><code>runPropagateOpPatterns</code><span>每轮把适用的传播、消解和清理规则放在同一个集合里反复匹配。</span></li>
-        <li class="depth3 pattern"><b>Pattern</b><a href="#propagate-up"><code>PropagateUpPattern</code></a><span>从消费者出发，沿使用关系向定义端回推需求。</span></li>
-        <li class="depth3 pattern"><b>Pattern</b><a href="#propagate-down"><code>PropagateDownPattern</code></a><span>从生产者出发，将已有的核型和地址空间传给使用者。</span></li>
-        <li class="depth3 pattern"><b>Pattern</b><a href="#control-flow"><code>ControlFlowPropagatePattern</code></a><span>仅在 L0C、UB、L1 轮次中，跨分支和循环传递约束。</span></li>
-        <li class="depth3 pattern"><b>Pattern</b><a href="#resolve"><code>ResolvePropagationPattern</code></a><span>根据相邻 Down 和 Up 的约束合并候选空间，或生成实际搬运指令。</span></li>
-        <li class="depth3 pattern"><b>Pattern</b><a href="#tcb-resolve"><code>TightCoupledBufferResolvePropagationPattern</code></a><span>启用 TCB 时，优先尝试用直接 Copy 或 Fixpipe 省去 GM 中转。</span></li>
-        <li class="depth3 pattern"><b>Pattern</b><a href="#remove-redundant"><code>RemoveRedundantPropagationPattern</code></a><span>合并重复的传播标记，简化标记链。</span></li>
-        <li class="depth2 pattern"><b>Pattern</b><a href="#clone-multi-space"><code>CloneMultipleAddressSpaceOperation</code></a><span>在前五轮结束后，把具有多种地址空间需求的共享路径拆开。</span></li>
-        <li class="depth2 helper"><b>函数</b><code>runPropagateOpPatterns(ALL)</code><span>在拆分后的路径上复用上面的规则，消解剩余约束。</span></li>
-        <li class="depth1 helper"><b>函数</b><a href="#debug"><code>verifyPropagation</code></a><span>检查传播标记是否满足约束，失败时终止当前 Pass。</span></li>
-        <li class="depth1 helper"><b>函数</b><code>setOperationsCoreType</code><span>根据目标是否支持 RegBase，选择 A5 或 A3 逻辑回填算子核型。</span></li>
-        <li class="depth1 pass"><b>Pass</b><code>ExtendedCanonicalizer</code><span>在核型回填后简化 IR，供后续标量处理使用。</span></li>
-        <li class="depth2 helper"><b>规则集</b><code>Canonicalization</code><span>收集已加载方言和已注册算子的规范化规则，并加入 MemRef 与 Linalg 的扩展规则。</span></li>
-        <li class="depth1 pass"><b>Pass</b><a href="#scalar"><code>InsertLoadStoreForScalar</code></a><span>处理 Vector 提取、Cube 使用的标量，最后清除 tensor.extract 的核型属性。</span></li>
-        <li class="depth2 pattern"><b>Pattern</b><a href="#scalar"><code>DuplicateTensorExtractForCube</code></a><span>函数含 MmadL1 时，为符合条件的标量插入 Workspace 存储和重新提取操作。</span></li>
-      </ul>
+      <p>点击三角或所在行，展开下一级调用或注册的规则。<strong>Pass</strong> 由 PassManager 运行，<strong>函数</strong>组织步骤或执行检查，<strong>Pattern</strong> 匹配并改写 IR。同组 Pattern 按匹配情况触发，列表顺序不代表执行顺序。点击带下划线的名称可查看细节。</p>
+      <div class="arch-tools"><strong>调用层级</strong><button type="button" data-view="all">全部展开</button><button type="button" data-view="top">只看第一层</button><button type="button" data-view="none">全部收起</button></div>
+      <div class="arch">
+<details open><summary class="pass"><b>Pass</b><code>InsertLoadStoreForMixCV</code><span>在设备入口和导出的设备函数上协调张量搬运与标量跨核传递。</span></summary>
+<div class="children"><details><summary class="helper"><b>函数</b><code>addConvertLayoutUBToL1</code><span>启用 TCB 时，先为 UB 到 L1 的直接搬运准备布局转换。</span></summary>
+<div class="children"><div class="leaf pattern"><b>Pattern</b><a href="#add-convert-layout"><code>AddConvertLayoutUBToL1&lt;OpType&gt;</code></a><span>沿普通 MMAD 的输入追踪生产者，按需插入布局转换。</span></div>
+<div class="leaf pattern"><b>Pattern</b><a href="#add-convert-layout"><code>AddConvertLayoutUBToL1&lt;OpType,BatchMmadL1Op&gt;</code></a><span>对批量 MMAD 的输入执行保留批次维度的布局转换。</span></div>
+</div></details>
+<details><summary class="pass"><b>Pass</b><code>ReplicateOutEmptyTensor</code><span>不支持 RegBase MixedCV 时，拆开多处共享的输出初始张量。</span></summary>
+<div class="children"><div class="leaf pattern"><b>Pattern</b><code>ReplicateEmptyOutPattern</code><span>同一个 tensor.empty 被多个 DPS 初始化操作数引用时，为每个初始化位置各复制一份。</span></div>
+</div></details>
+<details><summary class="helper"><b>函数</b><code>insertPropagationOp</code><span>先给有形状的函数参数标上 Down(GM)，再按算子插入生产端与消费端约束。</span></summary>
+<div class="children"><div class="leaf pattern"><b>Pattern</b><a href="#insert-propagation"><code>InsertPropagationPattern</code></a><span>根据算子语义标记输入需要的空间和输出提供的空间。</span></div>
+<div class="leaf pattern"><b>Pattern</b><a href="#a5-insertion"><code>A5InsertionPattern</code></a><span>支持 RegBase 时，为 VF 调用、间接加载等算子补充专用的核型与空间约束。</span></div>
+<div class="leaf pattern"><b>Pattern</b><a href="#tcb-insertion"><code>TightCoupledBufferInsertionPattern</code></a><span>启用 TCB 时，为仍有用户的 Fixpipe 目标和结果保留 Cube 与 Vector 两种选择。</span></div>
+</div></details>
+<details><summary class="helper"><b>函数</b><code>propagateAndResolve</code><span>依次运行 L0C、LOCAL、UB、L1、ALL 五轮，拆分多空间路径后再运行一轮 ALL。</span></summary>
+<div class="children"><details><summary class="helper"><b>函数</b><code>runPropagateOpPatterns</code><span>每轮把适用的传播、消解和清理规则放在同一个集合里反复匹配。</span></summary>
+<div class="children"><div class="leaf pattern"><b>Pattern</b><a href="#propagate-up"><code>PropagateUpPattern</code></a><span>从消费者出发，沿使用关系向定义端回推需求。</span></div>
+<div class="leaf pattern"><b>Pattern</b><a href="#propagate-down"><code>PropagateDownPattern</code></a><span>从生产者出发，将已有的核型和地址空间传给使用者。</span></div>
+<div class="leaf pattern"><b>Pattern</b><a href="#control-flow"><code>ControlFlowPropagatePattern</code></a><span>仅在 L0C、UB、L1 轮次中，跨分支和循环传递约束。</span></div>
+<div class="leaf pattern"><b>Pattern</b><a href="#resolve"><code>ResolvePropagationPattern</code></a><span>根据相邻 Down 和 Up 的约束合并候选空间，或生成实际搬运指令。</span></div>
+<div class="leaf pattern"><b>Pattern</b><a href="#tcb-resolve"><code>TightCoupledBufferResolvePropagationPattern</code></a><span>启用 TCB 时，优先尝试用直接 Copy 或 Fixpipe 省去 GM 中转。</span></div>
+<div class="leaf pattern"><b>Pattern</b><a href="#remove-redundant"><code>RemoveRedundantPropagationPattern</code></a><span>合并重复的传播标记，简化标记链。</span></div>
+</div></details>
+<div class="leaf pattern"><b>Pattern</b><a href="#clone-multi-space"><code>CloneMultipleAddressSpaceOperation</code></a><span>在前五轮结束后，把具有多种地址空间需求的共享路径拆开。</span></div>
+<div class="leaf helper"><b>函数</b><code>runPropagateOpPatterns(ALL)</code><span>在拆分后的路径上复用上面的规则，消解剩余约束。</span></div>
+</div></details>
+<div class="leaf helper"><b>函数</b><a href="#debug"><code>verifyPropagation</code></a><span>检查传播标记是否满足约束，失败时终止当前 Pass。</span></div>
+<div class="leaf helper"><b>函数</b><code>setOperationsCoreType</code><span>根据目标是否支持 RegBase，选择 A5 或 A3 逻辑回填算子核型。</span></div>
+<details><summary class="pass"><b>Pass</b><code>ExtendedCanonicalizer</code><span>在核型回填后简化 IR，供后续标量处理使用。</span></summary>
+<div class="children"><div class="leaf helper"><b>规则集</b><code>Canonicalization</code><span>收集已加载方言和已注册算子的规范化规则，并加入 MemRef 与 Linalg 的扩展规则。</span></div>
+</div></details>
+<details><summary class="pass"><b>Pass</b><code>InsertLoadStoreForScalar</code><span>处理 Vector 提取、Cube 使用的标量，最后清除 tensor.extract 的核型属性。</span></summary>
+<div class="children"><div class="leaf pattern"><b>Pattern</b><a href="#scalar"><code>DuplicateTensorExtractForCube</code></a><span>函数含 MmadL1 时，为符合条件的标量插入 Workspace 存储和重新提取操作。</span></div>
+</div></details>
+</div></details>
+      </div>
       <p class="callout"><strong>同名规则有两份实现。</strong>新版的 DuplicateTensorExtractForCube 属于独立的 Scalar 子 Pass。<a href="#legacy">Legacy</a> 则直接在 MixCV 中注册自己的同名 Pattern。外层 Pipeline 是否再调用 Scalar，见<a href="#dispatch">调度表</a>。</p>
     </section>
 
@@ -461,6 +477,14 @@ Cube     tensor.extract → trunci i8 → i1 → MMAD 初始化条件</code></pr
 
 <script src="mix-cv-pattern-details.js"></script>
 <script>
+  document.querySelectorAll('.arch-tools button').forEach(button => {
+    button.addEventListener('click', () => {
+      const view = button.dataset.view;
+      document.querySelectorAll('.arch details').forEach(branch => {
+        branch.open = view === 'all' || (view === 'top' && branch.parentElement.classList.contains('arch'));
+      });
+    });
+  });
   document.querySelectorAll('.node[data-target]').forEach(function(node) {
     node.setAttribute('tabindex', '0');
     node.setAttribute('role', 'link');
