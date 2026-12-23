@@ -356,8 +356,10 @@ annotation.mark %n {"DuplicateTensorExtractForCube::replacementLabel" = 1 : i32}
 scf.for %k = %zero to %n     step %one : i8 { ... }
 // 分核后，Cube 使用从 Workspace 读回的值
 scf.for %k = %zero to %cubeN step %one : i8 { ... }</code></pre>
-      <h3>3. 跳过这步会怎样？</h3>
-      <p>如果没有这次搬运，也没有其他跨核传递路径，Vector 算出的 3 就到不了 Cube。分核时没有 <code>%cubeN</code> 可以替换 <code>%n</code>，编译器可能无法生成合法的 Cube 循环。若运行时读到错误的上界，矩阵乘的执行次数就可能出错。</p>
+      <h3>3. 标量搬运没有正确插入，会在哪里报错？</h3>
+      <p>假设 Vector 算出的循环上界是 3。如果缺少 Workspace 写入、重新提取或替换标记，<code>SplitMixKernel</code> 就可能无法在 Cube 函数中用 <code>%cubeN</code> 替换 <code>%n</code>。这样一来，Cube 循环仍可能依赖 Vector 侧的局部数据，导致分核错误。</p>
+      <p class="warning callout"><strong>分核错误可能到后续的 <code>PlanMemory</code> 才暴露。</strong>如果 Cube 函数里残留了对 Vector 局部缓冲区的访问，内存规划就可能失败。这里指分核后的局部内存规划，具体报错取决于分核后留下的 IR。</p>
+      <p>排查时，先看分核后的 Cube 循环上界是否来自 Workspace。若仍能追溯到 Vector 的 <code>%counts</code>，就回到 Scalar 输出，检查 <code>hivm.inserted-store</code> 和 <code>replacementLabel</code> 是否齐全，以及替换目标是否为读回的 <code>%cubeN</code>。</p>
       <details><summary>查看最小示例的完整输入和复现命令</summary>
         <p>将以下内容保存为 <code>cube-loop.mlir</code>。这个示例只验证 Scalar 改写，矩阵乘的初始化参数固定为常量。</p>
         <pre><code>func.func @extract_i8_for_cube_loop(%a: tensor&lt;16xi8&gt;, %b: tensor&lt;16xi8&gt;,
