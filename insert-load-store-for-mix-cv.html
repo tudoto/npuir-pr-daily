@@ -163,6 +163,26 @@
     .pipeline { grid-template-columns: 1fr 1fr; }
     .matrix { display: block; overflow-x: auto; }
   }
+
+  .arch { margin: 18px 0 0; padding: 0; list-style: none; }
+  .arch li { padding: 10px 12px; border-bottom: 1px solid #e3ebf3; line-height: 1.5; }
+  .arch .depth1 { margin-left: 14px; border-left: 2px solid #b6cce3; }
+  .arch .depth2, .arch .depth3 { margin-left: 40px; border-left: 2px solid #b8dfd2; }
+  .arch .depth3 { margin-left: 66px; }
+  .arch .pass { background: #eff6ff; }
+  .arch b { display: inline-block; min-width: 64px; margin-right: 9px; border-radius: 5px; background: #e9edf3; color: #475569; font-size: 12px; text-align: center; }
+  .arch .pass b { background: #18599c; color: white; }
+  .arch .pattern b { background: #daf5e9; color: #086145; }
+  .arch code { color: #173a61; font-size: .9rem; font-weight: 650; }
+  .arch a code { color: #075f9e; text-decoration: underline; text-underline-offset: 3px; }
+  .arch span { display: block; margin-left: 73px; font-size: .89rem; color: #46596f; }
+  @media (max-width: 640px) {
+    .arch .depth1 { margin-left: 5px; }
+    .arch .depth2 { margin-left: 14px; }
+    .arch .depth3 { margin-left: 23px; }
+    .arch span { margin: 5px 0 0; }
+    .arch code { display: block; margin-top: 4px; }
+  }
 </style>
 </head>
 <body>
@@ -185,9 +205,9 @@
     <h2>页面导航</h2>
     <ul>
       <li><a href="#overview">核心模型</a></li>
+      <li><a href="#execution">新版 Pass 与 Pattern</a></li>
       <li><a href="#dispatch">各条 Pipeline 如何调用</a></li>
       <li><a href="#scalar">标量跨核示例</a></li>
-      <li><a href="#execution">执行层级</a></li>
       <li><a href="#pattern-map">Pattern 关系图</a></li>
       <li class="phase-label">准备与插标记</li>
       <li class="level-2"><a href="#add-convert-layout">AddConvertLayoutUBToL1</a></li>
@@ -224,6 +244,41 @@
       <div class="callout" style="margin-top:18px"><strong>关键直觉：</strong>传播的价值在于把搬运位置从局部 producer/consumer 之间，移动到能覆盖共同控制流的边界；例如两个 <code>scf.if</code> 分支都产出 L0C 时，可在汇合后只插一次 Fixpipe。</div>
     </section>
 
+    <section class="card" id="execution">
+      <h2>新版架构里，哪些是 Pass，哪些是 Pattern？</h2>
+      <p><strong>MixCV 是外层 Pass，内部最多运行三个子 Pass。</strong>非 RegBase 路径先运行 ReplicateOutEmptyTensor，收尾依次运行 ExtendedCanonicalizer 和 InsertLoadStoreForScalar。中间的传播与消解由 MixCV 的成员函数直接调度 Pattern。</p>
+      <p>缩进表示调用或注册关系。<strong>Pass</strong> 由 PassManager 运行，<strong>函数</strong>组织步骤或执行检查，<strong>Pattern</strong> 匹配并改写 IR。同组 Pattern 按匹配情况触发，列表顺序不代表执行顺序。点击带下划线的名称可查看细节。</p>
+      <ul class="arch">
+        <li class="depth0 pass"><b>Pass</b><code>InsertLoadStoreForMixCV</code><span>在设备入口和导出的设备函数上协调张量搬运与标量跨核传递。</span></li>
+        <li class="depth1 helper"><b>函数</b><code>addConvertLayoutUBToL1</code><span>启用 TCB 时，先为 UB 到 L1 的直接搬运准备布局转换。</span></li>
+        <li class="depth2 pattern"><b>Pattern</b><a href="#add-convert-layout"><code>AddConvertLayoutUBToL1&lt;OpType&gt;</code></a><span>沿普通 MMAD 的输入追踪生产者，按需插入布局转换。</span></li>
+        <li class="depth2 pattern"><b>Pattern</b><a href="#add-convert-layout"><code>AddConvertLayoutUBToL1&lt;OpType,BatchMmadL1Op&gt;</code></a><span>对批量 MMAD 的输入执行保留批次维度的布局转换。</span></li>
+        <li class="depth1 pass"><b>Pass</b><code>ReplicateOutEmptyTensor</code><span>不支持 RegBase MixedCV 时，拆开多处共享的输出初始张量。</span></li>
+        <li class="depth2 pattern"><b>Pattern</b><code>ReplicateEmptyOutPattern</code><span>同一个 tensor.empty 被多个 DPS 初始化操作数引用时，为每个初始化位置各复制一份。</span></li>
+        <li class="depth1 helper"><b>函数</b><code>insertPropagationOp</code><span>先给有形状的函数参数标上 Down(GM)，再按算子插入生产端与消费端约束。</span></li>
+        <li class="depth2 pattern"><b>Pattern</b><a href="#insert-propagation"><code>InsertPropagationPattern</code></a><span>根据算子语义标记输入需要的空间和输出提供的空间。</span></li>
+        <li class="depth2 pattern"><b>Pattern</b><a href="#a5-insertion"><code>A5InsertionPattern</code></a><span>支持 RegBase 时，为 VF 调用、间接加载等算子补充专用的核型与空间约束。</span></li>
+        <li class="depth2 pattern"><b>Pattern</b><a href="#tcb-insertion"><code>TightCoupledBufferInsertionPattern</code></a><span>启用 TCB 时，为仍有用户的 Fixpipe 目标和结果保留 Cube 与 Vector 两种选择。</span></li>
+        <li class="depth1 helper"><b>函数</b><code>propagateAndResolve</code><span>依次运行 L0C、LOCAL、UB、L1、ALL 五轮，拆分多空间路径后再运行一轮 ALL。</span></li>
+        <li class="depth2 helper"><b>函数</b><code>runPropagateOpPatterns</code><span>每轮把适用的传播、消解和清理规则放在同一个集合里反复匹配。</span></li>
+        <li class="depth3 pattern"><b>Pattern</b><a href="#propagate-up"><code>PropagateUpPattern</code></a><span>从消费者出发，沿使用关系向定义端回推需求。</span></li>
+        <li class="depth3 pattern"><b>Pattern</b><a href="#propagate-down"><code>PropagateDownPattern</code></a><span>从生产者出发，将已有的核型和地址空间传给使用者。</span></li>
+        <li class="depth3 pattern"><b>Pattern</b><a href="#control-flow"><code>ControlFlowPropagatePattern</code></a><span>仅在 L0C、UB、L1 轮次中，跨分支和循环传递约束。</span></li>
+        <li class="depth3 pattern"><b>Pattern</b><a href="#resolve"><code>ResolvePropagationPattern</code></a><span>根据相邻 Down 和 Up 的约束合并候选空间，或生成实际搬运指令。</span></li>
+        <li class="depth3 pattern"><b>Pattern</b><a href="#tcb-resolve"><code>TightCoupledBufferResolvePropagationPattern</code></a><span>启用 TCB 时，优先尝试用直接 Copy 或 Fixpipe 省去 GM 中转。</span></li>
+        <li class="depth3 pattern"><b>Pattern</b><a href="#remove-redundant"><code>RemoveRedundantPropagationPattern</code></a><span>合并重复的传播标记，简化标记链。</span></li>
+        <li class="depth2 pattern"><b>Pattern</b><a href="#clone-multi-space"><code>CloneMultipleAddressSpaceOperation</code></a><span>在前五轮结束后，把具有多种地址空间需求的共享路径拆开。</span></li>
+        <li class="depth2 helper"><b>函数</b><code>runPropagateOpPatterns(ALL)</code><span>在拆分后的路径上复用上面的规则，消解剩余约束。</span></li>
+        <li class="depth1 helper"><b>函数</b><a href="#debug"><code>verifyPropagation</code></a><span>检查传播标记是否满足约束，失败时终止当前 Pass。</span></li>
+        <li class="depth1 helper"><b>函数</b><code>setOperationsCoreType</code><span>根据目标是否支持 RegBase，选择 A5 或 A3 逻辑回填算子核型。</span></li>
+        <li class="depth1 pass"><b>Pass</b><code>ExtendedCanonicalizer</code><span>在核型回填后简化 IR，供后续标量处理使用。</span></li>
+        <li class="depth2 helper"><b>规则集</b><code>Canonicalization</code><span>收集已加载方言和已注册算子的规范化规则，并加入 MemRef 与 Linalg 的扩展规则。</span></li>
+        <li class="depth1 pass"><b>Pass</b><a href="#scalar"><code>InsertLoadStoreForScalar</code></a><span>处理 Vector 提取、Cube 使用的标量，最后清除 tensor.extract 的核型属性。</span></li>
+        <li class="depth2 pattern"><b>Pattern</b><a href="#scalar"><code>DuplicateTensorExtractForCube</code></a><span>函数含 MmadL1 时，为符合条件的标量插入 Workspace 存储和重新提取操作。</span></li>
+      </ul>
+      <p class="callout"><strong>同名规则有两份实现。</strong>新版的 DuplicateTensorExtractForCube 属于独立的 Scalar 子 Pass。<a href="#legacy">Legacy</a> 则直接在 MixCV 中注册自己的同名 Pattern。外层 Pipeline 是否再调用 Scalar，见<a href="#dispatch">调度表</a>。</p>
+    </section>
+
     <section class="card" id="dispatch">
       <h2>哪些路径会调用 InsertLoadStoreForScalar？</h2>
       <p>先看 Pipeline 选择了哪种实现。表中每行表示一次 CV 通信阶段。<strong>内部</strong>指 MixCV 在返回前运行 Scalar，<strong>外层</strong>指 Pipeline 单独添加 Scalar。Legacy 使用自己的同名改写规则。</p>
@@ -251,19 +306,6 @@
 GM       Workspace 中的单元素张量
 Cube     tensor.extract → trunci i8 → i1 → MMAD 初始化条件</code></pre>
       <p>改写用 <code>annotation.mark</code> 记录原值与新值的对应关系。Pass 最后清除所有 <code>tensor.extract</code> 的 <code>hivm.tcore_type</code>，即使函数中没有 MMAD 也会清理。排查时可对照 <code>hivm.inserted-store</code> 和 <code>replacementLabel</code>。</p>
-    </section>
-
-    <section class="card" id="execution">
-      <h2>runOnOperation 的执行层级</h2>
-      <div class="pipeline">
-        <a href="#add-convert-layout"><span class="step">可选准备</span><code>addConvertLayoutUBToL1</code><small>TCB 路径先补布局转换</small></a>
-        <a href="#insert-propagation"><span class="step">阶段一</span><code>insertPropagationOp</code><small>参数先标 GM，再按 op 插入需求</small></a>
-        <a href="#propagate-up"><span class="step">阶段二</span><code>propagateAndResolve</code><small>分步传播并同步消解</small></a>
-        <a href="#clone-multi-space"><span class="step">阶段三</span><code>CloneMultiple…</code><small>在 propagateAndResolve 内拆分多空间路径，再跑 ALL</small></a>
-        <a href="#debug"><span class="step">阶段四</span><code>verifyPropagation → setOperationsCoreType</code><small>校验后回填核型，再运行 ExtendedCanonicalizer</small></a>
-        <a href="#scalar"><span class="step">收尾</span><code>InsertLoadStoreForScalar</code><small>处理 tensor.extract 跨核标量</small></a>
-      </div>
-      <p class="warning callout"><strong>分流点：</strong>若 <code>enable-legacy=true</code>，pass 会在入口直接转到 <code>runLegacyInsertLoadStoreForMixCV()</code>，不会进入下面的传播式 pattern 图。</p>
     </section>
 
     <section class="card" id="pattern-map">
@@ -401,6 +443,7 @@ Cube     tensor.extract → trunci i8 → i1 → MMAD 初始化条件</code></pr
     <section class="card" id="sources">
       <h2>代码导航</h2>
       <ul class="source-list">
+        <li>准备与规范化子 Pass：<code>bishengir/lib/Dialect/Tensor/Transforms/ReplicateOutEmptyTensor.cpp</code>、<code>bishengir/lib/Transforms/ExtendedCanonicalizer.cpp</code></li>
         <li>调度入口（相对 <code>bishengir/lib/Dialect/HIVM/Pipelines/</code>）：<code>HIVMPipelines.cpp</code>、<code>regbase/HIVMRegbasePipelines.cpp</code>、<code>v2/HIVMV2Pipelines.cpp</code></li>
         <li>标量处理：<code>bishengir/lib/Dialect/HIVM/Transforms/InsertLoadStoreForScalar.cpp</code> · 用例：<code>bishengir/test/Dialect/HIVM/insert-load-store-for-scalar.mlir</code></li>
         <li>Pass 入口、legacy patterns、传播轮次、TCB 前置布局：<code>bishengir/lib/Dialect/HIVM/Transforms/InsertLoadStoreForMixCV.cpp</code></li>
