@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PR 检视 · #6075 带索引的极值规约 | AscendNPU-IR</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fb;color:#122843;font:16px/1.65 system-ui,sans-serif}main,nav{width:min(1140px,94%);margin:auto}header{background:#102d57;color:white}nav,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}nav{padding:17px 0}a{color:#175bb7;text-decoration:none}a:hover{text-decoration:underline}nav a{color:#deeaff}main{padding:34px 0}h1{font-size:clamp(24px,4vw,34px);line-height:1.35;margin:8px 0 16px}h1 span,small{color:#2165bc}small{font-weight:700;letter-spacing:.05em}section{padding:clamp(14px,3vw,28px);background:white;border:1px solid #dce4ef;border-radius:16px;margin:20px 0}h2{font-size:21px;margin:10px 0 6px}p{margin:6px 0 16px;color:#425774}code,pre{font:14px/1.7 ui-monospace,Menlo,monospace}code{overflow-wrap:anywhere}.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}article{background:#102035;border-radius:10px;overflow:hidden}article b{display:block;padding:8px 16px;background:#ffefeb;color:#a53321;font-size:14px}article+article b{background:#dbf6ed;color:#09644a}pre{margin:0;color:#e3edfc;background:#102035;padding:16px;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:8px}mark{display:block;color:#ffbba9;background:#472e3a;margin:0 -16px;padding:0 16px}article+article mark{color:#86f6d3;background:#12433f}summary{cursor:pointer;color:#195da9;font-size:14px;margin-top:16px;overflow-wrap:anywhere}details pre{max-height:480px;overflow:auto}details h3{font-size:15px}.note{font-size:14px;color:#576a83}.tag{background:#e4edf9;border-radius:6px;padding:4px 10px;font-size:14px}footer{padding:14px 0} @media(max-width:800px){.pair{grid-template-columns:1fr}pre{font-size:12px}nav{font-size:14px}}
+</style>
+<header><nav><a href="index.html">← AscendNPU-IR 每日合入报告</a><strong>PR 检视</strong></nav></header>
+<main><div class="row"><small>ASCENDNPU-IR　 /　 A3 · MemBase</small><a href="https://gitcode.com/Ascend/AscendNPU-IR/pull/6075">在 GitCode 查看 #6075 ↗</a></div>
+<h1><span>#6075</span>　带索引的极值规约</h1>
+<div class="row"><div><a class="tag" href="#nan">01　NaN 屏蔽</a> <a class="tag" href="#index">02　索引保留</a></div><strong style="color:#09705a">A3 实测　108 / 108 通过</strong></div>
+<p class="note">下方对照简写了类型、属性和中间步骤。展开可查看两版 bishengir-opt 对同一输入的完整输出。</p>
+<section id="nan"><div class="row"><small>01　 HFusion · hfusion-normalize-ops</small><a href="https://gitcode.com/devoperator/AscendNPU-IR/commit/99377ad2f3"><code>Normalize.cpp · 99377ad2f3 ↗</code></a></div>
+<h2>先屏蔽 NaN，再一起归约值和索引</h2>
+<p>浮点 max 将 NaN 替换为 −∞，min 替换为 +∞，再用处理后的值和原索引做一次归约，避免旧路径只修正索引却仍返回 NaN。</p>
+<div class="pair"><article><b>− 修复前</b><pre>// %arg0 为原始值，第一次归约直接读取它
+<mark>%0:2 = hfusion.reduce_with_index &lt;max&gt; ins(%arg0)</mark>// 用 NaN 掩码构造辅助输入，额外归约
+%6 = hfusion.select ins(%4, %cst_0, %cst)
+%9:2 = hfusion.reduce_with_index &lt;max&gt; ins(%6)
+%35 = hfusion.select ins(%33, %9#1, %0#1)
+<mark>return %0#0, %35</mark></pre></article><article><b>＋ 修复后</b><pre>%cst = arith.constant 0xFF800000 : f32  // −∞
+%2 = hfusion.compare &lt;veq&gt; ins(%arg0, %arg0)
+%3 = hfusion.elemwise_unary &lt;vnot&gt; ins(%2)
+<mark>%5 = hfusion.select ins(%3, %cst, %arg0)</mark><mark>%8:2 = hfusion.reduce_with_index &lt;max&gt;</mark><mark>    ins(%5, %arg1)</mark>return %8#0, %8#1</pre></article></div><details><summary>查看完整 IR · ordered_max</summary><h3>修复前 · 900be4a9b4c9</h3><pre>module {
+  func.func @ordered_max(%arg0: tensor&lt;8x5xf32&gt;, %arg1: tensor&lt;8x5xi32&gt;, %arg2: tensor&lt;5xf32&gt;, %arg3: tensor&lt;5xi32&gt;) -&gt; (tensor&lt;5xf32&gt;, tensor&lt;5xi32&gt;) {
+    %c-1_i32 = arith.constant -1 : i32
+    %c1_i32 = arith.constant 1 : i32
+    %c-2139095040_i32 = arith.constant -2139095040 : i32
+    %c2147483647_i32 = arith.constant 2147483647 : i32
+    %true = arith.constant true
+    %cst = arith.constant 0.000000e+00 : f32
+    %cst_0 = arith.constant 0x7F800000 : f32
+    %0:2 = hfusion.reduce_with_index {already_denaned, tie_break_left = true} &lt;max&gt; ins(%arg0 : tensor&lt;8x5xf32&gt;) outs(%arg2, %arg3 : tensor&lt;5xf32&gt;, tensor&lt;5xi32&gt;) dimensions = [0]  -&gt; tensor&lt;5xf32&gt;, tensor&lt;5xi32&gt;
+    %1 = tensor.empty() : tensor&lt;8x5xi1&gt;
+    %2 = tensor.empty() : tensor&lt;8x5xi1&gt;
+    %3 = hfusion.compare {compare_fn = #hfusion.compare_fn&lt;veq&gt;} ins(%arg0, %arg0 : tensor&lt;8x5xf32&gt;, tensor&lt;8x5xf32&gt;) outs(%2 : tensor&lt;8x5xi1&gt;) -&gt; tensor&lt;8x5xi1&gt;
+    %4 = hfusion.elemwise_unary {fun = #hfusion.unary_fn&lt;vnot&gt;} ins(%3 : tensor&lt;8x5xi1&gt;) outs(%1 : tensor&lt;8x5xi1&gt;) -&gt; tensor&lt;8x5xi1&gt;
+    %5 = tensor.empty() : tensor&lt;8x5xf32&gt;
+    %6 = hfusion.select ins(%4, %cst_0, %cst : tensor&lt;8x5xi1&gt;, f32, f32) outs(%5 : tensor&lt;8x5xf32&gt;) -&gt; tensor&lt;8x5xf32&gt;
+    %7 = tensor.empty() : tensor&lt;5xf32&gt;
+    %8 = tensor.empty() : tensor&lt;5xi32&gt;
+    %9:2 = hfusion.reduce_with_index {already_denaned, tie_break_left = true} &lt;max&gt; ins(%6 : tensor&lt;8x5xf32&gt;) outs(%7, %8 : tensor&lt;5xf32&gt;, tensor&lt;5xi32&gt;) dimensions = [0]  -&gt; tensor&lt;5xf32&gt;, tensor&lt;5xi32&gt;
+    %10 = tensor.empty() : tensor&lt;5xi32&gt;
+    %11 = linalg.fill ins(%c2147483647_i32 : i32) outs(%10 : tensor&lt;5xi32&gt;) -&gt; tensor&lt;5xi32&gt;
+    %12 = tensor.empty() : tensor&lt;5xi32&gt;
+    %13 = hfusion.bitcast ins(%9#0 : tensor&lt;5xf32&gt;) outs(%12 : tensor&lt;5xi32&gt;) -&gt; tensor&lt;5xi32&gt;
+    %14 = tensor.empty() : tensor&lt;5xi32&gt;
+    %15 = hfusion.elemwise_binary {fun = #hfusion.binary_fn&lt;vand&gt;} ins(%13, %11 : tensor&lt;5xi32&gt;, tensor&lt;5xi32&gt;) outs(%14 : tensor&lt;5xi32&gt;) -&gt; tensor&lt;5xi32&gt;
+    %16 = tensor.empty() : tensor&lt;5xi32&gt;
+    %17 = linalg.elemwise_binary {fun = #linalg.binary_fn&lt;add&gt;} ins(%15, %c-2139095040_i32 : tensor&lt;5xi32&gt;, i32) outs(%16 : tensor&lt;5xi32&gt;) -&gt; tensor&lt;5xi32&gt;
+    %18 = tensor.empty() : tensor&lt;5xf32&gt;
+    %19 = hfusion.bitcast ins(%17 : tensor&lt;5xi32&gt;) outs(%18 : tensor&lt;5xf32&gt;) -&gt; tensor&lt;5xf32&gt;
+    %20 = tensor.empty() : tensor&lt;5xf32&gt;
+    %21 = linalg.elemwise_unary {fun = #linalg.unary_fn&lt;abs&gt;} ins(%19 : tensor&lt;5xf32&gt;) outs(%20 : tensor&lt;5xf32&gt;) -&gt; tensor&lt;5xf32&gt;
+    %22 = tensor.empty() : tensor&lt;5xi32&gt;
+    %23 = hfusion.bitcast ins(%21 : tensor&lt;5xf32&gt;) outs(%22 : tensor&lt;5xi32&gt;) -&gt; tensor&lt;5xi32&gt;
+    %24 = tensor.empty() : tensor&lt;5xi32&gt;
+    %25 = linalg.elemwise_binary {fun = #linalg.binary_fn&lt;min_signed&gt;} ins(%23, %c1_i32 : tensor&lt;5xi32&gt;, i32) outs(%24 : tensor&lt;5xi32&gt;) -&gt; tensor&lt;5xi32&gt;
+    %26 = linalg.elemwise_binary {fun = #linalg.binary_fn&lt;mul&gt;} ins(%25, %c-1_i32 : tensor&lt;5xi32&gt;, i32) outs(%25 : tensor&lt;5xi32&gt;) -&gt; tensor&lt;5xi32&gt;
+    %27 = linalg.elemwise_binary {fun = #linalg.binary_fn&lt;add&gt;} ins(%26, %c1_i32 : tensor&lt;5xi32&gt;, i32) outs(%26 : tensor&lt;5xi32&gt;) -&gt; tensor&lt;5xi32&gt;
+    %28 = tensor.empty() : tensor&lt;5xf32&gt;
+    %29 = hfusion.cast {cast = #hfusion.type_fn&lt;cast_signed&gt;, enable_overflow = true, round_mode = #hfusion.round_mode&lt;rint&gt;} ins(%27 : tensor&lt;5xi32&gt;) outs(%28 : tensor&lt;5xf32&gt;) -&gt; tensor&lt;5xf32&gt;
+    %30 = tensor.empty() : tensor&lt;5xi1&gt;
+    %31 = tensor.empty() : tensor&lt;5xi1&gt;
+    %32 = hfusion.compare {compare_fn = #hfusion.compare_fn&lt;veq&gt;} ins(%29, %cst : tensor&lt;5xf32&gt;, f32) outs(%31 : tensor&lt;5xi1&gt;) -&gt; tensor&lt;5xi1&gt;
+    %33 = hfusion.elemwise_unary {fun = #hfusion.unary_fn&lt;vnot&gt;} ins(%32 : tensor&lt;5xi1&gt;) outs(%30 : tensor&lt;5xi1&gt;) -&gt; tensor&lt;5xi1&gt;
+    %34 = tensor.empty() : tensor&lt;5xi32&gt;
+    %35 = hfusion.select ins(%33, %9#1, %0#1 : tensor&lt;5xi1&gt;, tensor&lt;5xi32&gt;, tensor&lt;5xi32&gt;) outs(%34 : tensor&lt;5xi32&gt;) -&gt; tensor&lt;5xi32&gt;
+    return %0#0, %35 : tensor&lt;5xf32&gt;, tensor&lt;5xi32&gt;
+  }
+}</pre><h3>修复后 · 49013e40c9a1</h3><pre>module {
+  func.func @ordered_max(%arg0: tensor&lt;8x5xf32&gt;, %arg1: tensor&lt;8x5xi32&gt;, %arg2: tensor&lt;5xf32&gt;, %arg3: tensor&lt;5xi32&gt;) -&gt; (tensor&lt;5xf32&gt;, tensor&lt;5xi32&gt;) {
+    %true = arith.constant true
+    %cst = arith.constant 0xFF800000 : f32
+    %0 = tensor.empty() : tensor&lt;8x5xi1&gt;
+    %1 = tensor.empty() : tensor&lt;8x5xi1&gt;
+    %2 = hfusion.compare {compare_fn = #hfusion.compare_fn&lt;veq&gt;} ins(%arg0, %arg0 : tensor&lt;8x5xf32&gt;, tensor&lt;8x5xf32&gt;) outs(%1 : tensor&lt;8x5xi1&gt;) -&gt; tensor&lt;8x5xi1&gt;
+    %3 = hfusion.elemwise_unary {fun = #hfusion.unary_fn&lt;vnot&gt;} ins(%2 : tensor&lt;8x5xi1&gt;) outs(%0 : tensor&lt;8x5xi1&gt;) -&gt; tensor&lt;8x5xi1&gt;
+    %4 = tensor.empty() : tensor&lt;8x5xf32&gt;
+    %5 = hfusion.select ins(%3, %cst, %arg0 : tensor&lt;8x5xi1&gt;, f32, tensor&lt;8x5xf32&gt;) outs(%4 : tensor&lt;8x5xf32&gt;) -&gt; tensor&lt;8x5xf32&gt;
+    %6 = tensor.empty() : tensor&lt;5xf32&gt;
+    %7 = tensor.empty() : tensor&lt;5xi32&gt;
+    %8:2 = hfusion.reduce_with_index {already_denaned, tie_break_left = true} &lt;max&gt; ins(%5, %arg1 : tensor&lt;8x5xf32&gt;, tensor&lt;8x5xi32&gt;) outs(%6, %7 : tensor&lt;5xf32&gt;, tensor&lt;5xi32&gt;) dimensions = [0]  -&gt; tensor&lt;5xf32&gt;, tensor&lt;5xi32&gt;
+    return %8#0, %8#1 : tensor&lt;5xf32&gt;, tensor&lt;5xi32&gt;
+  }
+}</pre></details>
+<p style="margin:16px 0 0">以 max 为例，输入 <code>[NaN, 6]</code> 和索引 <code>[0, 1]</code>，修复前值为 <code>NaN</code>，修复后返回 <strong>值 6、索引 1</strong>。</p></section>
+<section id="index"><div class="row"><small>02　 HIVM · canonicalize-ext</small><a href="https://gitcode.com/devoperator/AscendNPU-IR/commit/49013e40c9"><code>HIVMCanonicalizations.cpp · 49013e40c9 ↗</code></a></div>
+<h2>规约轴长度为 1 时保留传入索引</h2>
+<p>沿长度为 1 的轴规约时，直接复制显式传入的索引，只有未提供索引时才广播常量 0。</p>
+<div class="pair"><article><b>− 修复前</b><pre>%c0_i32 = arith.constant 0 : i32
+%0 = hivm.hir.copy ins(%arg0) outs(%arg2)
+<mark>%1 = hivm.hir.vbrc ins(%c0_i32) outs(%arg3)</mark>return %0, %1</pre></article><article><b>＋ 修复后</b><pre>// %arg1 是用户传入的索引
+%0 = hivm.hir.copy ins(%arg0) outs(%arg2)
+<mark>%1 = hivm.hir.copy ins(%arg1) outs(%arg3)</mark>return %0, %1</pre></article></div><details><summary>查看完整 IR · test_tensor_unit_reduce_explicit_index</summary><h3>修复前 · 900be4a9b4c9</h3><pre>module {
+  func.func @test_tensor_unit_reduce_explicit_index(%arg0: tensor&lt;1x3xf32&gt;, %arg1: tensor&lt;1x3xi32&gt;, %arg2: tensor&lt;1x3xf32&gt;, %arg3: tensor&lt;1x3xi32&gt;) -&gt; (tensor&lt;1x3xf32&gt;, tensor&lt;1x3xi32&gt;) {
+    %c0_i32 = arith.constant 0 : i32
+    %0 = hivm.hir.copy ins(%arg0 : tensor&lt;1x3xf32&gt;) outs(%arg2 : tensor&lt;1x3xf32&gt;) -&gt; tensor&lt;1x3xf32&gt;
+    %1 = hivm.hir.vbrc ins(%c0_i32 : i32) outs(%arg3 : tensor&lt;1x3xi32&gt;) -&gt; tensor&lt;1x3xi32&gt;
+    return %0, %1 : tensor&lt;1x3xf32&gt;, tensor&lt;1x3xi32&gt;
+  }
+}</pre><h3>修复后 · 49013e40c9a1</h3><pre>module {
+  func.func @test_tensor_unit_reduce_explicit_index(%arg0: tensor&lt;1x3xf32&gt;, %arg1: tensor&lt;1x3xi32&gt;, %arg2: tensor&lt;1x3xf32&gt;, %arg3: tensor&lt;1x3xi32&gt;) -&gt; (tensor&lt;1x3xf32&gt;, tensor&lt;1x3xi32&gt;) {
+    %0 = hivm.hir.copy ins(%arg0 : tensor&lt;1x3xf32&gt;) outs(%arg2 : tensor&lt;1x3xf32&gt;) -&gt; tensor&lt;1x3xf32&gt;
+    %1 = hivm.hir.copy ins(%arg1 : tensor&lt;1x3xi32&gt;) outs(%arg3 : tensor&lt;1x3xi32&gt;) -&gt; tensor&lt;1x3xi32&gt;
+    return %0, %1 : tensor&lt;1x3xf32&gt;, tensor&lt;1x3xi32&gt;
+  }
+}</pre></details>
+<p style="margin:16px 0 0">对 <code>1 × 3</code> 张量沿第 0 轴规约，传入 <code>x1 = [[0, 1, 2]]</code>，修复前索引为 <code>[[0, 0, 0]]</code>，修复后为 <strong>[[0, 1, 2]]</strong>。</p></section>
+<footer class="note">A3 验证 · 编译器 49013e40c9a1 · reduce_max_0_with_index 和 reduce_min_0_with_index 各通过 54 项。索引 golden 按极值位置从 x1 取值。</footer></main></html>
