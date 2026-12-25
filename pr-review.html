@@ -3,6 +3,7 @@
 <title>PR 检视 · #6075 带索引的极值规约 | AscendNPU-IR</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#f3f6fb;color:#122843;font:16px/1.65 system-ui,sans-serif}main,nav{width:min(1140px,94%);margin:auto}header{background:#102d57;color:white}nav,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}nav{padding:17px 0}a{color:#175bb7;text-decoration:none}a:hover{text-decoration:underline}nav a{color:#deeaff}main{padding:34px 0}h1{font-size:clamp(24px,4vw,34px);line-height:1.35;margin:8px 0 16px}h1 span,small{color:#2165bc}small{font-weight:700;letter-spacing:.05em}section{padding:clamp(14px,3vw,28px);background:white;border:1px solid #dce4ef;border-radius:16px;margin:20px 0}h2{font-size:21px;margin:10px 0 6px}p{margin:6px 0 16px;color:#425774}code,pre{font:14px/1.7 ui-monospace,Menlo,monospace}code{overflow-wrap:anywhere}.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}article{background:#102035;border-radius:10px;overflow:hidden}article b{display:block;padding:8px 16px;background:#ffefeb;color:#a53321;font-size:14px}article+article b{background:#dbf6ed;color:#09644a}pre{margin:0;color:#e3edfc;background:#102035;padding:16px;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:8px}mark{display:block;color:#ffbba9;background:#472e3a;margin:0 -16px;padding:0 16px}article+article mark{color:#86f6d3;background:#12433f}summary{cursor:pointer;color:#195da9;font-size:14px;margin-top:16px;overflow-wrap:anywhere}details pre{max-height:480px;overflow:auto}details h3{font-size:15px}.note{font-size:14px;color:#576a83}.tag{background:#e4edf9;border-radius:6px;padding:4px 10px;font-size:14px}footer{padding:14px 0} @media(max-width:800px){.pair{grid-template-columns:1fr}pre{font-size:12px}nav{font-size:14px}}
+section h3{font-size:17px;margin:24px 0 8px;overflow-wrap:anywhere}section>pre{margin:10px 0 14px}section>p.note{margin:14px 0}section>details{margin-bottom:18px}section>h3+ p{margin-bottom:10px}
 </style>
 <header><nav><a href="index.html">← AscendNPU-IR 每日合入报告</a><strong>PR 检视</strong></nav></header>
 <main><div class="row"><small>ASCENDNPU-IR　 /　 A3 · MemBase</small><a href="https://gitcode.com/Ascend/AscendNPU-IR/pull/6075">在 GitCode 查看 #6075 ↗</a></div>
@@ -83,7 +84,54 @@
     return %8#0, %8#1 : tensor&lt;5xf32&gt;, tensor&lt;5xi32&gt;
   }
 }</pre></details>
-<p style="margin:16px 0 0">以 max 为例，输入 <code>[NaN, 6]</code> 和索引 <code>[0, 1]</code>，修复前值为 <code>NaN</code>，修复后返回 <strong>值 6、索引 1</strong>。</p></section>
+<p style="margin:16px 0 0">以 max 为例，输入 <code>[NaN, 6]</code> 和索引 <code>[0, 1]</code>，修复前值为 <code>NaN</code>，修复后返回 <strong>值 6、索引 1</strong>。</p>
+<h3>修改代码 · NormalizeArgMinMaxOp</h3>
+<p>只替换第一个输入，保留原来的索引操作数。这里写的是 <code>IsNanOp</code>，后续归一化把它展开为 <code>veq</code> 和 <code>vnot</code>。</p>
+<pre>  Value mask =
+      rewriter.create&lt;hfusion::IsNanOp&gt;(loc, maskType, src).getResult();
+  Value out = utils::createEmptyOp(rewriter, loc, src);
+  Value maskedSrc = rewriter
+                        .create&lt;hfusion::SelectOp&gt;(
+                            loc, TypeRange{out.getType()},
+                            ValueRange{mask, inf, src}, ValueRange{out})
+                        -&gt;getResult(0);
+
+  SmallVector&lt;Value&gt; inputs(op.getInputs());
+  inputs.front() = maskedSrc;</pre>
+<details><summary>查看归约重建代码 · Normalize.cpp 第 2736–2768 行</summary><pre>  // Match RegBase NaN masking for both explicit and synthesized indices.
+  bool isMin =
+      op.getReduceKind().getReduceWithIndexKind() == ReduceWithIndexKind::MIN;
+  double identity =
+      (isMin ? 1.0 : -1.0) * std::numeric_limits&lt;double&gt;::infinity();
+  Location loc = op.getLoc();
+  Value inf =
+      utils::createConstantOp&lt;double&gt;(rewriter, loc, elemType, identity);
+  auto maskType =
+      utils::getTensorTypeWithSameShape(src.getType(), rewriter.getI1Type());
+  Value mask =
+      rewriter.create&lt;hfusion::IsNanOp&gt;(loc, maskType, src).getResult();
+  Value out = utils::createEmptyOp(rewriter, loc, src);
+  Value maskedSrc = rewriter
+                        .create&lt;hfusion::SelectOp&gt;(
+                            loc, TypeRange{out.getType()},
+                            ValueRange{mask, inf, src}, ValueRange{out})
+                        -&gt;getResult(0);
+
+  SmallVector&lt;Value&gt; inputs(op.getInputs());
+  inputs.front() = maskedSrc;
+  SmallVector&lt;Value&gt; inits;
+  for (Value init : op.getInits())
+    inits.push_back(utils::createEmptyOp(rewriter, loc, init));
+
+  auto newOp = rewriter.create&lt;hfusion::ReduceWithIndexOp&gt;(
+      loc, op-&gt;getResultTypes(), inputs, inits, op.getReduceKindAttr(),
+      op.getTieBreakLeftAttr(), op.getDimensionsAttr());
+  if (Attribute unsignedSrc = op-&gt;getAttr("unsigned_src"))
+    newOp-&gt;setAttr("unsigned_src", unsignedSrc);
+  copyIndexOperandIsPositionMarker(op, newOp);
+  newOp-&gt;setAttr(kAlreadyInitalizeInit, rewriter.getUnitAttr());
+  rewriter.replaceOp(op, newOp-&gt;getResults());</pre></details>
+</section>
 <section id="index"><div class="row"><small>02　 HIVM · canonicalize-ext</small><a href="https://gitcode.com/devoperator/AscendNPU-IR/commit/49013e40c9"><code>HIVMCanonicalizations.cpp · 49013e40c9 ↗</code></a></div>
 <h2>规约轴长度为 1 时保留传入索引</h2>
 <p>沿长度为 1 的轴规约时，直接复制显式传入的索引，只有未提供索引时才广播常量 0。</p>
@@ -105,5 +153,68 @@
     return %0, %1 : tensor&lt;1x3xf32&gt;, tensor&lt;1x3xi32&gt;
   }
 }</pre></details>
-<p style="margin:16px 0 0">对 <code>1 × 3</code> 张量沿第 0 轴规约，传入 <code>x1 = [[0, 1, 2]]</code>，修复前索引为 <code>[[0, 0, 0]]</code>，修复后为 <strong>[[0, 1, 2]]</strong>。</p></section>
+<p style="margin:16px 0 0">对 <code>1 × 3</code> 张量沿第 0 轴规约，传入 <code>x1 = [[0, 1, 2]]</code>，修复前索引为 <code>[[0, 0, 0]]</code>，修复后为 <strong>[[0, 1, 2]]</strong>。</p>
+<h3 id="trigger">什么写法会触发旧问题？</h3>
+<p>在 Triton 中用 <code>tl.reduce((x, x1), 0, maximum_with_index)</code> 同时归约值和自定义索引。当第 0 轴长度为 1，且编译器将其识别为带显式索引的 <code>hivm.hir.vreduce</code> 并折叠时，旧实现会把所有索引写成 0。只要 <code>x1</code> 含非零值，就能看到错误，无需 NaN。</p>
+<pre># CICD 的 3D max 用例，省略加载和写回
+# 主机端：x0 的形状为 (1, 22, 39)
+x1 = torch.arange(x0.numel(), device=x0.device,
+                  dtype=torch.int32).view_as(x0)
+
+# Triton 内核：x 和 idx 分别从 x0、x1 加载
+value, index = tl.reduce((x, idx), 0, maximum_with_index)</pre>
+<p class="note">这里的 maximum_with_index 同时选出较大值及其配对索引，值相等时优先选较小索引。对任意输出位置 (m, n)，唯一候选是 (0, m, n)，所以应返回 x1[0, m, n]。</p>
+<div class="pair"><article><b>− 旧实现 · index[0, :4]</b><pre>[0, 0, 0, 0]</pre></article><article><b>＋ 修复后 · index[0, :4]</b><pre>[0, 1, 2, 3]</pre></article></div>
+<p class="note">如果只测形状 (1,) 且 x1 = [0]，两种结果都为 0。普通 <code>tl.max(x, axis=0, return_indices=True)</code> 返回轴内位置，轴长为 1 时全 0 也是正确结果。</p>
+<h3>修改代码 · decomposeRedundantReduceWithIndex</h3>
+<p><code>getIndices()</code> 取得可选的索引输入。存在时先检查元素类型和形状，不匹配就放弃这次折叠。匹配时复制索引，缺省时才创建零并广播。</p>
+<pre>  Value indices = reduceOp.getIndices();
+  // … 省略类型、形状检查及值复制 …
+  Operation *indexOp;
+  if (indices) {
+    indexOp = rewriter.create&lt;hivm::CopyOp&gt;(
+        loc, isTensor ? reduceOp-&gt;getResult(1).getType() : TypeRange(),
+        indices, reduceOp.getDstIndex());
+  } else {
+    Value zero = rewriter.create&lt;arith::ConstantIntOp&gt;(loc, 0, 32);
+    indexOp = rewriter.create&lt;hivm::VBrcOp&gt;(
+        loc, isTensor ? reduceOp-&gt;getResult(1).getType() : TypeRange(), zero,
+        reduceOp.getDstIndex(), rewriter.getDenseI64ArrayAttr({}));
+  }</pre>
+<details><summary>查看完整函数 · HIVMCanonicalizations.cpp 第 172–206 行</summary><pre>LogicalResult decomposeRedundantReduceWithIndex(VReduceOp &amp;reduceOp,
+                                                PatternRewriter &amp;rewriter,
+                                                bool isTensor) const {
+  Value indices = reduceOp.getIndices();
+  if (indices) {
+    auto srcType = cast&lt;ShapedType&gt;(indices.getType());
+    auto dstType = cast&lt;ShapedType&gt;(reduceOp.getDstIndex().getType());
+    if (srcType.getElementType() != dstType.getElementType() ||
+        srcType.getShape() != dstType.getShape())
+      return failure();
+  }
+
+  auto loc = reduceOp.getLoc();
+  auto copyOp = rewriter.create&lt;hivm::CopyOp&gt;(
+      loc, isTensor ? reduceOp-&gt;getResult(0).getType() : TypeRange(),
+      reduceOp.getSrc(), reduceOp.getDstValue());
+  Operation *indexOp;
+  if (indices) {
+    indexOp = rewriter.create&lt;hivm::CopyOp&gt;(
+        loc, isTensor ? reduceOp-&gt;getResult(1).getType() : TypeRange(),
+        indices, reduceOp.getDstIndex());
+  } else {
+    Value zero = rewriter.create&lt;arith::ConstantIntOp&gt;(loc, 0, 32);
+    indexOp = rewriter.create&lt;hivm::VBrcOp&gt;(
+        loc, isTensor ? reduceOp-&gt;getResult(1).getType() : TypeRange(), zero,
+        reduceOp.getDstIndex(), rewriter.getDenseI64ArrayAttr({}));
+  }
+  if (isTensor) {
+    rewriter.replaceAllUsesWith(reduceOp-&gt;getResult(0), copyOp-&gt;getResult(0));
+    rewriter.replaceAllUsesWith(reduceOp-&gt;getResult(1),
+                                indexOp-&gt;getResult(0));
+  }
+  rewriter.eraseOp(reduceOp);
+  return success();
+}</pre></details>
+</section>
 <footer class="note">A3 验证 · 编译器 49013e40c9a1 · reduce_max_0_with_index 和 reduce_min_0_with_index 各通过 54 项。索引 golden 按极值位置从 x1 取值。</footer></main></html>
