@@ -110,10 +110,13 @@ scf.for … {
 </article>
 </div>
 <section id="dependency">
-<h2><span lang="zh-CN">为什么第二条 MMAD 跑到了 Copy 前面？</span><span lang="en">Why did the second MMAD run before the copy?</span></h2>
+<h2><span lang="zh-CN">提前执行 LICM 后，CVPipelining 将第二条 MMAD 错排在 Copy 之前</span><span lang="en">After early LICM, CVPipelining incorrectly schedules the second MMAD before the copy</span></h2>
+<p class="risk" lang="zh-CN">在 lazy-loading 用例中，CVPipelining 漏掉了 Copy 写入 L1 与第二条 MMAD 读取 L1 之间的依赖，把两条 MMAD 都排进了第一个 CUBE 阶段。<b>第二条 MMAD 可能读到上一轮的数据或尚未初始化的内容。</b></p>
+<p class="risk" lang="en">In the lazy-loading test, CVPipelining missed the dependency between the copy that writes L1 and the second MMAD that reads it. It scheduled both MMADs in the first CUBE stage. <b>The second MMAD may read stale or uninitialized data.</b></p>
+<h3 lang="zh-CN">进入 CVPipelining 前的 IR</h3><h3 lang="en">IR before CVPipelining</h3>
 <a href="https://gitcode.com/Ascend/AscendNPU-IR/blob/f8b95b50834b065deb59e7665a42dac73b25b33e/bishengir/test/bishengir-compile/hivm/compile-cv-pipeline-lazy-loading.mlir">compile-cv-pipeline-lazy-loading.mlir ↗</a>
-<p lang="zh-CN">这个用例每轮读取不同的 Q、K。第二条 MMAD 需要第一条 MMAD 的结果经过 Vector 计算后写入 L1。提前 LICM 只移出了目标空张量，TCB 随后在循环外生成了分配和张量视图。此时每轮依然先写后读。</p>
-<p lang="en">Each iteration loads different Q and K tiles. The second MMAD needs the vector result derived from the first MMAD. Early LICM moved only the empty destination of this copy. TCB then created the allocation and tensor view outside the loop. At this point the write still precedes the read.</p>
+<p lang="zh-CN">每轮读取不同的 Q、K，因此 Copy 必须在每轮更新 L1。LICM 将 Copy 的目标 <code>tensor.empty</code> 移到循环外，TCB 随后在循环外生成 <code>memref.alloc</code> 和 <code>to_tensor</code>。此时 Copy 仍在循环内，先写后读的顺序仍然正确。</p>
+<p lang="en">Each iteration loads different Q and K tiles, so the copy must refresh L1 every time. LICM hoisted the destination <code>tensor.empty</code>, and TCB then created <code>memref.alloc</code> and <code>to_tensor</code> outside the loop. At this point the copy still runs inside the loop before the second MMAD reads L1.</p>
 <pre>%buf = memref.alloc()  // L1
 <b>%t = bufferization.to_tensor %buf restrict writable</b>
 scf.for … {
