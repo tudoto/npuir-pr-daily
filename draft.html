@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Draft · MixCV 循环外提 | AscendNPU-IR</title>
+<meta name="description" content="MixCV 循环外提方案对比与 CVPipelining 依赖分析。Comparing MMAD layout placement and early LICM in AscendNPU-IR.">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#eff4f9;color:#20354c;font:16px/1.72 system-ui,sans-serif;overflow-wrap:anywhere}
+html[lang=zh-CN] [lang=en],html[lang=en] [lang=zh-CN]{display:none}
+header{color:white;background:linear-gradient(120deg,#10274b,#124c86 65%,#126776);padding:22px 0 62px}
+.wrap,main{width:min(1100px,92%);margin:auto}
+nav,.bar,.stages{display:flex;align-items:center;gap:10px 18px;flex-wrap:wrap}
+a{color:#125ba4;text-underline-offset:4px}
+nav a{color:inherit;text-decoration:none;font-size:.92rem}
+nav a:hover{text-decoration:underline}
+.bar{justify-content:space-between}
+.switch{display:flex;border:1px solid #ffffff59;border-radius:9px;padding:3px}
+.switch a{padding:3px 12px;border-radius:6px}
+.switch [aria-current=true]{background:white;color:#133660;font-weight:650}
+.kicker{font-size:.82rem;letter-spacing:.1em;color:#9eeae0;font-weight:700;margin-top:32px}
+h1,h2,h3{line-height:1.3;letter-spacing:-.02em;margin:0 0 14px}
+h1{font-size:clamp(1.8rem,4vw,2.85rem);margin-top:10px}
+h2{font-size:1.4rem}h3{font-size:1.06rem;margin-top:20px}
+header p{max-width:840px;color:#e1efff;margin-bottom:0}
+main{margin-top:-32px;padding-bottom:40px}
+section,article{background:white;border:1px solid #dce5ef;border-radius:14px;padding:clamp(17px,3vw,30px);margin-bottom:18px;min-width:0;scroll-margin-top:16px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:0 18px}
+article{border-top:4px solid #057d73}article+article{border-color:#dce5ef;border-top-color:#3265b0}
+article .bar{font-weight:700;color:#476078;margin-bottom:12px}
+p{margin:10px 0}p:last-child{margin-bottom:0}
+code,pre{font-family:ui-monospace,Consolas,monospace;font-size:.9em}
+code{background:#edf3fa;padding:2px 4px;border-radius:4px}
+pre{padding:16px;background:#122943;color:#e1f2ff;border-radius:9px;overflow:auto;line-height:1.65;margin:10px 0}
+pre b{color:#73ebce;font-weight:500}
+.stages{gap:8px;font-weight:650;font-size:.92rem}
+.stages span{border-radius:6px;padding:4px 11px;background:#e3f0ff;color:#164f90}
+.stages .v,.pass{background:#ddf6ef;color:#066454}
+.risk,.fail{color:#963d16;background:#fff1e7}
+.risk{padding:12px 16px;border-radius:8px;margin-top:16px}
+table{width:100%;border-collapse:collapse;font-size:.94rem}
+th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #dce5ef}
+th{background:#edf3fa}td:last-child{font-weight:700}
+.scroll{overflow:auto}table{min-width:510px}
+details{margin-top:16px}summary{color:#135995;cursor:pointer;font-weight:650}
+footer{font-size:.9rem;color:#50657d}
+@media(max-width:760px){.grid{grid-template-columns:1fr}nav{gap:9px}pre{font-size:.78rem}header{padding-top:14px}.kicker{margin-top:20px}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+<div class="bar">
+<nav><a href="index.html">← AscendNPU-IR</a><a href="insert-load-store-for-mix-cv.html">MixCV</a><a href="cv-pipeline.html">CV Pipeline</a></nav>
+<nav class="switch" aria-label="Language"><a href="?lang=zh" hreflang="zh-CN" aria-current="true">中文</a><a href="?lang=en" hreflang="en">English</a></nav>
+</div>
+<div class="kicker">DRAFT &nbsp; / &nbsp; HIVM &nbsp; / &nbsp; MIXCV</div>
+<h1><span lang="zh-CN">何时把 MMAD 的布局转换移到循环外？</span><span lang="en">When can MMAD layout conversion move out of a loop?</span></h1>
+<p lang="zh-CN">如果每轮都读取同一块矩阵，转换布局并搬到 L1 一次就够了。难点在于判断每轮复用的是同一份数据，还是反复写入的同一块缓冲区。</p>
+<p lang="en">When every iteration reads the same matrix, converting its layout and copying it to L1 once is enough. The challenge is telling a reused value apart from a buffer that receives new data each iteration.</p>
+</div></header>
+<main>
+<section id="example">
+<h2><span lang="zh-CN">预填充注意力算子中的重复搬运</span><span lang="en">Repeated transfers in prefill attention</span></h2>
+<div class="grid">
+<div><strong lang="zh-CN">原始插入位置</strong><strong lang="en">Original placement</strong>
+<pre>%a = vsel …
+scf.for … {
+  <b>%t = vtranspose %a
+  %l1 = copy %t</b>
+  %r = mmadL1 %l1, %b_i
+}</pre></div>
+<div><strong lang="zh-CN">期望位置</strong><strong lang="en">Desired placement</strong>
+<pre>%a = vsel …
+<b>%t = vtranspose %a
+%l1 = copy %t</b>
+scf.for … {
+  %r = mmadL1 %l1, %b_i
+}</pre></div>
+</div>
+<p lang="zh-CN">以上为简化 IR。第一条 MMAD 的 A 输入来自循环外的 <code>vsel</code>。循环执行 N 次（N ≥ 1）时，外提可省去 N−1 次转置和 UB → L1 搬运。第二条 MMAD 的输入来自本轮计算，必须留在循环内。</p>
+<p lang="en">In this simplified IR, the first MMAD takes A from a <code>vsel</code> outside the loop. For N ≥ 1 iterations, hoisting saves N−1 transposes and UB → L1 copies. The second MMAD consumes a result computed in each iteration, so its conversion must stay inside.</p>
+</section>
+<div class="grid" id="proposals">
+<article id="placement">
+<div class="bar">A · InsertLoadStoreForMixCV<a href="https://gitcode.com/Ascend/AscendNPU-IR/pull/6614">PR !6614 ↗</a></div>
+<h2><span lang="zh-CN">在生成转换链时选择插入点</span><span lang="en">Choose the insertion point during conversion</span></h2>
+<p lang="zh-CN"><code>insertConvertLayout()</code> 从 MMAD 向外逐层检查相邻的 <code>scf.for</code> 和 <code>scf.while</code>。只要输入定义在循环外，就把插入点移到该循环之前。遇到循环内定义的输入或其他控制流边界时停止。</p>
+<p lang="en"><code>insertConvertLayout()</code> walks outward from MMAD through consecutive <code>scf.for</code> and <code>scf.while</code> loops. It moves the insertion point before each loop that captures the input, stopping at a loop-local definition or another control-flow boundary.</p>
+<pre>expand_shape → vtranspose
+  → expand_shape → downProp
+  → <b>copy</b> → MMAD</pre>
+<p lang="zh-CN">传播阶段把 <code>downProp</code> 放在转换结果之后，消解 UB → L1 冲突时再紧跟着插入 Copy。原始 prefill 用例在 TCB 后仍保持第一组在外、第二组在内。</p>
+<p lang="en">Propagation places <code>downProp</code> after the converted value. Resolving the UB → L1 conflict inserts the copy immediately after it. In the prefill test, the first chain stayed outside and the second stayed inside after TCB lowering.</p>
+<div class="risk" lang="zh-CN"><b>风险</b>　<code>isDefinedOutsideOfLoop</code> 只检查 SSA 定义位置。若循环内通过别名写入缓冲区，外提可能读到旧数据。构造的二维 <code>to_tensor</code> 用例能触发外提，但尚未证明原始输入符合 Tensor 值语义。原地写入也需核对实际存储绑定。</div>
+<div class="risk" lang="en"><b>Risk</b>　<code>isDefinedOutsideOfLoop</code> checks only the SSA definition. An aliased write inside the loop could make an earlier read stale. A synthetic rank-2 <code>to_tensor</code> example triggered hoisting, but its compliance with tensor value semantics remains unverified. In-place operations also require checking actual storage bindings.</div>
+</article>
+<article id="licm">
+<div class="bar">B · RegBase<a href="https://gitcode.com/Ascend/AscendNPU-IR/pull/6625">PR !6625 ↗</a></div>
+<h2><span lang="zh-CN">在 TCB 之前运行 HIVM LICM</span><span lang="en">Run HIVM LICM before TCB</span></h2>
+<p lang="zh-CN">开启 <code>enable-code-motion</code> 时，在每次 MixCV 插入搬运之后运行循环不变量外提（LICM）。此时 Copy 仍然产生 Tensor 结果。紧耦合缓冲区（TCB）转换将它变成 MemRef 写操作后，普通 LICM 就不能直接移动它。</p>
+<p lang="en">With <code>enable-code-motion</code> enabled, run loop-invariant code motion (LICM) after each MixCV load/store insertion. Copies still produce tensors here. Tight-coupled buffer (TCB) lowering turns them into memref writes that ordinary LICM cannot directly hoist.</p>
+<pre>InsertLoadStoreForMixCV
+  → <b>HIVM LICM</b>
+  → InsertCVTightCoupledBuffer</pre>
+<p lang="zh-CN">该方案复用已有的副作用、推测执行和 <code>inplace_outs</code> 检查。它也会移动函数里的其他循环不变量，包括目标 <code>tensor.empty</code>，即使 Copy 的输入每轮都在变化。</p>
+<p lang="en">This reuses existing checks for side effects, speculation and <code>inplace_outs</code>. It can also move unrelated invariants, including a destination <code>tensor.empty</code> even when the copy source changes each iteration.</p>
+<div class="risk" lang="zh-CN"><b>已复现</b>　仅外提目标就可能改变后续 CV 阶段划分。另一个同步测试先匹配到较早的同形状 Copy。两项失败的性质不同，详见下方实验。</div>
+<div class="risk" lang="en"><b>Reproduced</b>　Hoisting the destination alone can change CV stage partitioning. A separate synchronization test matched an earlier copy of the same shape. The two failures have different implications, detailed below.</div>
+</article>
+</div>
+<section id="dependency">
+<h2><span lang="zh-CN">为什么第二条 MMAD 跑到了 Copy 前面？</span><span lang="en">Why did the second MMAD run before the copy?</span></h2>
+<a href="https://gitcode.com/Ascend/AscendNPU-IR/blob/f8b95b50834b065deb59e7665a42dac73b25b33e/bishengir/test/bishengir-compile/hivm/compile-cv-pipeline-lazy-loading.mlir">compile-cv-pipeline-lazy-loading.mlir ↗</a>
+<p lang="zh-CN">这个用例每轮读取不同的 Q、K。第二条 MMAD 需要第一条 MMAD 的结果经过 Vector 计算后写入 L1。提前 LICM 只移出了目标空张量，TCB 随后在循环外生成了分配和张量视图。此时每轮依然先写后读。</p>
+<p lang="en">Each iteration loads different Q and K tiles. The second MMAD needs the vector result derived from the first MMAD. Early LICM moved only the empty destination of this copy. TCB then created the allocation and tensor view outside the loop. At this point the write still precedes the read.</p>
+<pre>%buf = memref.alloc()  // L1
+<b>%t = bufferization.to_tensor %buf restrict writable</b>
+scf.for … {
+  %score = hivm.hir.mmadL1 ins(%q, %k, …)
+  %p = …  // exp2, cast, transpose
+  hivm.hir.copy ins(%p) outs(%buf)
+  %out = hivm.hir.mmadL1 ins(%t, %q, …)
+}</pre>
+<div class="grid">
+<div><h3 lang="zh-CN">预期调度</h3><h3 lang="en">Expected schedule</h3>
+<div class="stages"><span>CUBE · MMAD 1</span>→<span class="v">VECTOR · Copy</span>→<span>CUBE · MMAD 2</span></div></div>
+<div><h3 lang="zh-CN">提前 LICM 后的实际调度</h3><h3 lang="en">Observed with early LICM</h3>
+<div class="stages"><span>CUBE · MMAD 1 + 2</span>→<span class="v">VECTOR · Copy</span></div></div>
+</div>
+<p lang="zh-CN"><a href="https://gitcode.com/Ascend/AscendNPU-IR/blob/f8b95b50834b065deb59e7665a42dac73b25b33e/bishengir/lib/Dialect/HIVM/Utils/WorklistBuilder.cpp#L999">WorklistBuilder.cpp 第 999 行</a> 是依赖追踪的断点。<code>populateDependencies()</code> 从 Copy 找到目标分配，并把它的使用者 <code>to_tensor</code> 加入栈。下一轮遍历发现这个视图在循环外，于是跳过它，没能继续访问循环内的第二条 MMAD。第 1564 行的调度判断看不到这条依赖，把两条 MMAD 放进了同一组。</p>
+<p lang="en">The traversal stops at <a href="https://gitcode.com/Ascend/AscendNPU-IR/blob/f8b95b50834b065deb59e7665a42dac73b25b33e/bishengir/lib/Dialect/HIVM/Utils/WorklistBuilder.cpp#L999">WorklistBuilder.cpp line 999</a>. Starting from the copy, <code>populateDependencies()</code> finds its destination allocation and queues its user <code>to_tensor</code>. The next traversal step skips that view because it is outside the loop. The traversal never reaches the second MMAD inside the loop, so the scheduling check at line 1564 groups both MMADs together.</p>
+<h3 lang="zh-CN">对照实验 · 只改分配和视图的位置</h3><h3 lang="en">Controlled experiment · Varying allocation and view placement</h3>
+<div class="scroll"><table>
+<thead><tr><th>memref.alloc</th><th>to_tensor</th><th><span lang="zh-CN">阶段顺序</span><span lang="en">Stage order</span></th><th>LAZY-ON</th></tr></thead>
+<tbody>
+<tr><td><span lang="zh-CN">循环外</span><span lang="en">Outside</span></td><td><span lang="zh-CN">循环外</span><span lang="en">Outside</span></td><td>CUBE → VECTOR</td><td class="fail">FAIL</td></tr>
+<tr><td><span lang="zh-CN">循环外</span><span lang="en">Outside</span></td><td><span lang="zh-CN">循环内</span><span lang="en">Inside</span></td><td>CUBE → VECTOR → CUBE</td><td class="pass">PASS</td></tr>
+<tr><td><span lang="zh-CN">循环内</span><span lang="en">Inside</span></td><td><span lang="zh-CN">循环内</span><span lang="en">Inside</span></td><td>CUBE → VECTOR → CUBE</td><td class="pass">PASS</td></tr>
+</tbody></table></div>
+<p lang="zh-CN">仅把 <code>to_tensor</code> 移回循环就恢复了第三个 CUBE 阶段及 Q 的重新加载。实验验证的是调度结构，未验证设备数值正确性或多缓冲安全性。</p>
+<p lang="en">Moving only <code>to_tensor</code> back inside restored the final CUBE stage and the reload of Q. This verifies the schedule. Device numerics and multi-buffer safety remain untested.</p>
+<details><summary><span lang="zh-CN">复现实验的 Pass 选项</span><span lang="en">Pass options for the experiment</span></summary>
+<p lang="zh-CN">取失败用例在 CVPipelining 入口的 IR，分别应用上表的三种布局，使用原测试的 LAZY-ON 检查。</p>
+<p lang="en">Start from the failing IR immediately before CVPipelining. Apply each placement above and use the test’s original LAZY-ON checks.</p>
+<pre>bishengir-opt input.mlir --mlir-disable-threading \
+  --cv-pipelining="pipeline-mode=unroll set-depth-in-unroll-mode=2 enable-lazy-loading=true enable-preload=false" \
+  | FileCheck bishengir/test/bishengir-compile/hivm/compile-cv-pipeline-lazy-loading.mlir --check-prefix=LAZY-ON</pre>
+</details>
+</section>
+<section id="sync">
+<h2 lang="zh-CN">同步测试为什么也失败了？</h2><h2 lang="en">Why did the synchronization test also fail?</h2>
+<a href="https://gitcode.com/Ascend/AscendNPU-IR/blob/f8b95b50834b065deb59e7665a42dac73b25b33e/bishengir/test/Dialect/HIVM/hivm-opt-single-point-before-sync.mlir#L13">hivm-opt-single-point-before-sync.mlir ↗</a>
+<p lang="zh-CN">单元素 UB Copy 仍然存在。FileCheck 随后选中了较早的一条 128 元素 Copy，其下一行是 <code>pointer_cast</code>，因此 <code>CHECK-NEXT</code> 失败。后面另一条同形状 Copy 紧跟着预期的 <code>set_flag</code>。应先根据目标缓冲区核实生产者与同步边，再决定是否收紧测试匹配条件。</p>
+<p lang="en">The single-element UB copy survived. FileCheck then matched an earlier 128-element copy followed by a <code>pointer_cast</code>, so <code>CHECK-NEXT</code> failed. A later copy of the same shape immediately precedes the expected <code>set_flag</code>. Verify the producer and synchronization edge by destination buffer before tightening the match.</p>
+</section>
+<section id="decision">
+<h2 lang="zh-CN">草案建议与验证边界</h2><h2 lang="en">Draft recommendation and limits</h2>
+<p lang="zh-CN"><b>优先评估方案 A。</b> 它只影响新生成的 MMAD 布局转换。检查方案 A 的 267 对 Pass 前后 IR 时，循环内的 34 条 MMAD 共 68 个 A/B 输入都定义在对应循环内。这些样本未触发外提，不能据此证明外提安全。正向证据来自 prefill 用例和专门的循环测试。</p>
+<p lang="en"><b>Evaluate A first.</b> It limits changes to newly generated MMAD conversions. Across 267 pairs of pass dumps for A, all 68 A/B operands of the 34 MMADs inside loops were defined inside their respective loops. Those samples never exercised hoisting and cannot establish its safety. Positive coverage comes from the prefill case and dedicated loop tests.</p>
+<p lang="zh-CN">推进方案 B 前，需要让依赖分析能沿循环外的存储视图找到循环内读者，同时避免把无关操作加入调度。两种方案都可能延长 L1 生命周期，应对比峰值内存、多缓冲、零迭代行为和设备数值结果。</p>
+<p lang="en">Before adopting B, make dependency analysis follow external storage views back to readers inside the loop without scheduling unrelated operations. Both proposals may extend L1 lifetimes. Compare peak memory, multi-buffer behavior, zero-trip loops and numerical results on device.</p>
+</section>
+<footer>Draft · <a href="#placement">A · c21857102</a> &nbsp; / &nbsp; <a href="#licm">B · f8b95b508</a>
+<p lang="zh-CN">方案 B 的失败记录来自移植前的等价补丁。新基线仍需重建验证。本文记录实验方案，不代表已合入的流水线行为。</p>
+<p lang="en">The failures for B were recorded on the equivalent patch before rebasing. The new base still needs a fresh build and validation. This note describes experiments, not merged pipeline behavior.</p>
+</footer>
+</main>
+<script>
+const links = document.querySelectorAll('.switch a');
+function showLanguage() {
+  const en = new URLSearchParams(location.search).get('lang') === 'en';
+  document.documentElement.lang = en ? 'en' : 'zh-CN';
+  document.title = en ? 'Draft · MixCV loop hoisting | AscendNPU-IR' : 'Draft · MixCV 循环外提 | AscendNPU-IR';
+  for (const link of links) {
+    link.setAttribute('aria-current', String(link.hreflang === document.documentElement.lang));
+    link.hash = location.hash;
+  }
+}
+showLanguage();
+addEventListener('hashchange', showLanguage);
+</script>
+</body>
+</html>
