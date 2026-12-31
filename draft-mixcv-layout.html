@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>从 MixCV 解耦 UB → L1 布局转换 | AscendNPU-IR</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#eff4f9;color:#20354c;font:16px/1.72 system-ui,sans-serif;overflow-wrap:anywhere}
+html[lang=zh-CN] [lang=en],html[lang=en] [lang=zh-CN]{display:none}
+header{color:white;background:linear-gradient(120deg,#10274b,#124c86 65%,#126776);padding:22px 0 62px}
+.wrap,main{width:min(1100px,92%);margin:auto}
+nav,.bar,.stages{display:flex;align-items:center;gap:10px 18px;flex-wrap:wrap}
+a{color:#125ba4;text-underline-offset:4px}
+nav a{color:inherit;text-decoration:none;font-size:.92rem}
+nav a:hover{text-decoration:underline}
+.bar{justify-content:space-between}
+.switch{display:flex;border:1px solid #ffffff59;border-radius:9px;padding:3px}
+.switch a{padding:3px 12px;border-radius:6px}
+.switch [aria-current=true]{background:white;color:#133660;font-weight:650}
+.kicker{font-size:.82rem;letter-spacing:.1em;color:#9eeae0;font-weight:700;margin-top:32px}
+h1,h2,h3{line-height:1.3;letter-spacing:-.02em;margin:0 0 14px}
+h1{font-size:clamp(1.8rem,4vw,2.85rem);margin-top:10px}
+h2{font-size:1.4rem}h3{font-size:1.06rem;margin-top:20px}
+header p{max-width:840px;color:#e1efff;margin-bottom:0}
+main{margin-top:-32px;padding-bottom:40px}
+section,article{background:white;border:1px solid #dce5ef;border-radius:14px;padding:clamp(17px,3vw,30px);margin-bottom:18px;min-width:0;scroll-margin-top:16px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:0 18px}
+article{border-top:4px solid #057d73}article+article{border-color:#dce5ef;border-top-color:#3265b0}
+article .bar{font-weight:700;color:#476078;margin-bottom:12px}
+p{margin:10px 0}p:last-child{margin-bottom:0}
+code,pre{font-family:ui-monospace,Consolas,monospace;font-size:.9em}
+code{background:#edf3fa;padding:2px 4px;border-radius:4px}
+pre{padding:16px;background:#122943;color:#e1f2ff;border-radius:9px;overflow:auto;line-height:1.65;margin:10px 0}
+pre b{color:#73ebce;font-weight:500}
+article pre{font-size:.79rem}li+li{margin-top:.7em}
+@media(max-width:760px){.grid{grid-template-columns:1fr}pre{font-size:.76rem;padding:10px}}
+</style></head><body>
+<header><div class="wrap">
+<div class="bar">
+<nav><a lang="zh-CN" href="draft.html">← Draft</a><a lang="en" href="draft.html?lang=en">← Draft</a><a href="index.html">← AscendNPU-IR</a></nav>
+<nav class="switch" aria-label="Language"><a href="?lang=zh" hreflang="zh-CN" aria-current="true">中文</a><a href="?lang=en" hreflang="en">English</a></nav>
+</div>
+<div class="kicker">DRAFT　/　HIVM　/　REGBASE V1</div><h1><span lang="zh-CN">从 MixCV 解耦 UB → L1 布局转换</span><span lang="en">Decoupling UB → L1 layout conversion from MixCV</span></h1><p><span lang="zh-CN">让 MixCV 决定数据从哪里搬到哪里，让 ConvertLayout 根据 MMAD 输入要求决定布局和转换位置。</span><span lang="en">Let MixCV select the transfer path. Let ConvertLayout derive the required layout from MMAD operands and place the conversion.</span></p>
+</div></header><main>
+<section><nav><a href="#architecture">01　<span lang="zh-CN">架构与职责</span><span lang="en">Architecture</span></a><a href="#ir">02　<span lang="zh-CN">IR 对比</span><span lang="en">IR comparison</span></a><a href="#validation">03　<span lang="zh-CN">待解决问题</span><span lang="en">Open questions</span></a></nav></section>
+<section id="architecture"><h2><span lang="zh-CN">架构与职责</span><span lang="en">Architecture</span></h2>
+<p><span lang="zh-CN">范围为 RegBase V1 的 Triton 非 legacy 路径。A5 非 Triton 使用 InsertCVTightCoupledBuffer，通信流程不同。</span><span lang="en">This proposal covers the non-legacy Triton path in RegBase V1. Non-Triton A5 kernels use a different communication path through InsertCVTightCoupledBuffer.</span></p>
+<h3><span lang="zh-CN">当前执行顺序</span><span lang="en">Current pass order</span></h3>
+<pre>NormalizeMatmul → InsertFixpipe → InlineFixpipe
+  ↓
+<b>InsertLoadStoreForMixCV (1)</b>
+  ↓
+InferBufferSizeFromSlice → InsertCVTightCoupledBuffer
+  ↓
+<b>if enableLayoutOptimization</b>
+  InsertConvertLayout → PropagateConvertLayout
+  Canonicalizer → CSE
+  CombineOptimizedConvertLayout → ConvertLayoutToTranspose
+  ↓
+TileBatchMMIntoLoop → NormalizeMatmul → … → InsertFixpipe → InlineFixpipe
+  ↓
+<b>InsertLoadStoreForMixCV (2)</b>
+  ↓
+InferBufferSizeFromSlice → InsertCVTightCoupledBuffer → …</pre><p><span lang="zh-CN">两次 MixCV 都可能在地址空间传播之前插入转置。此时搬运路径尚未确定，MixCV 需要回溯 MMAD 的输入生产者，单独维护布局匹配规则。独立的 ConvertLayout 框架只在两次调用之间执行一次。</span><span lang="en">Both MixCV invocations can insert transposes before memory-space propagation. With the transfer path still unknown, MixCV traces MMAD producers and maintains separate layout rules. The dedicated layout pipeline runs only once, between the two calls.</span></p>
+<h3><span lang="zh-CN">调整后的职责</span><span lang="en">Proposed responsibilities</span></h3>
+<ol><li><span lang="zh-CN">MixCV 根据目标架构、CoreRatio 和紧耦合开关确定搬运路径。UB 直连 L1 插入 Copy，GM 到 L1 插入 Load。</span><span lang="en">MixCV selects transfers using the target, CoreRatio and tight-coupling settings. It emits Copy for direct UB → L1 transfers and Load for GM → L1.</span></li>
+<li><span lang="zh-CN">InsertConvertLayout 查询 MMAD 布局接口，跳过已满足要求的输入。Fixpipe 仍负责 L0C 搬运和 DMA 模式选择。</span><span lang="en">InsertConvertLayout queries the MMAD layout interface and skips matching operands. Fixpipe retains responsibility for L0C transfers and DMA modes.</span></li>
+<li><span lang="zh-CN">PropagateConvertLayout 将转换移到 Copy 的 UB 源端，并更新 L1 目的形状。CombineOptimizedConvertLayout 将符合条件的 Load 与转换融合为 ND2NZ。</span><span lang="en">PropagateConvertLayout moves conversion to the UB source of Copy and updates the L1 destination shape. CombineOptimizedConvertLayout fuses eligible loads and conversions into ND2NZ.</span></li>
+<li><span lang="zh-CN">ConvertLayoutToTranspose 将剩余 UB 转换降为变形和向量转置。非对齐输入还需保留补零语义。</span><span lang="en">ConvertLayoutToTranspose lowers remaining UB conversions to reshapes and vector transposes. Unaligned inputs must retain zero padding.</span></li>
+</ol></section><section id="ir"><h2><span lang="zh-CN">IR 对比</span><span lang="en">IR comparison</span></h2>
+<p><span lang="zh-CN">同一条 MmadL1 的 A 来自 UB，B 来自 GM。假设输入均为已对齐的 ND，目标为 NZ，开启直连和布局优化，Copy 不带 padding 且 Load 可融合。示例省略 C、目的张量和缓冲区包装。</span><span lang="en">For one MmadL1, A comes from UB and B from GM. Both are aligned ND inputs targeting NZ. Direct transfers and layout optimization are enabled, Copy has no padding and Load can fuse. C, destination tensors and buffer wrappers are omitted.</span></p>
+<p><span lang="zh-CN">以下为简化 IR，基于 3af1aee67 推演，调整后的结果尚未编译验证。</span><span lang="en">Simplified IR based on revision 3af1aee67. The proposed output has not yet been verified by compilation.</span></p>
+<h3><span lang="zh-CN">第一次 MixCV 后</span><span lang="en">After the first MixCV</span></h3>
+<div class="grid"><article><span lang="zh-CN">调整前</span><span lang="en">Current</span><pre>%split = tensor.expand_shape %a_ub
+%perm  = hivm.hir.vtranspose %split
+%a_nz  = tensor.expand_shape %perm
+%a_l1  = hivm.hir.copy %a_nz
+%b_l1  = hivm.hir.load %b_gm
+%out   = hivm.hir.mmadL1 %a_l1, %b_l1</pre></article>
+<article><span lang="zh-CN">调整后 · 预期</span><span lang="en">Proposed · expected</span><pre>%a_l1 = hivm.hir.copy %a_ub
+%b_l1 = hivm.hir.load %b_gm
+%out  = hivm.hir.mmadL1 %a_l1, %b_l1</pre></article>
+</div><p><span lang="zh-CN">调整前 A 已转成 NZ，B 仍为 ND。调整后两条搬运均保留 ND。</span><span lang="en">Currently A is already NZ and B remains ND. After the change both transfers preserve ND.</span></p>
+<h3><span lang="zh-CN">整组 ConvertLayout 后</span><span lang="en">After the full ConvertLayout pipeline</span></h3>
+<div class="grid"><article><span lang="zh-CN">调整前</span><span lang="en">Current</span><pre>%split = tensor.expand_shape %a_ub
+%perm  = hivm.hir.vtranspose %split
+%a_nz  = tensor.expand_shape %perm
+%a_l1  = hivm.hir.copy %a_nz
+%b_l1  = hivm.hir.nd2nz %b_gm
+%out   = hivm.hir.mmadL1 %a_l1, %b_l1</pre></article>
+<article><span lang="zh-CN">调整后 · 预期</span><span lang="en">Proposed · expected</span><pre>%split = tensor.expand_shape %a_ub
+%perm  = hivm.hir.vtranspose %split
+%a_nz  = tensor.expand_shape %perm
+%a_l1  = hivm.hir.copy %a_nz
+%b_l1  = hivm.hir.nd2nz %b_gm
+%out   = hivm.hir.mmadL1 %a_l1, %b_l1</pre></article>
+</div><p><span lang="zh-CN">观察点在 ConvertLayoutToTranspose 之后、TileBatchMMIntoLoop 之前。A 只在 Copy 前转置一次，B 只执行一次 ND2NZ，两条输入链都不应残留 convert_layout。</span><span lang="en">Inspect the IR after ConvertLayoutToTranspose and before TileBatchMMIntoLoop. Expect one transpose before Copy for A, one ND2NZ for B and no remaining convert_layout on either path.</span></p>
+</section><section id="validation"><h2><span lang="zh-CN">待解决问题</span><span lang="en">Open questions</span></h2>
+<ul><li><span lang="zh-CN"><b>P0</b>　关闭布局优化时，如何保留必要转换？先保留旧路径，再将必需的转换与可选融合分开验证。</span><span lang="en"><b>P0</b>　How do required conversions run with layout optimization disabled? Keep the fallback until required conversions work independently of optional fusion.</span></li>
+<li><span lang="zh-CN"><b>P0</b>　第二次 MixCV 是否新增 Copy？检查 BatchMM 拆分前后，按需处理新增搬运，避免重复转换。</span><span lang="en"><b>P0</b>　Does the second MixCV add copies? Compare transfers across BatchMM tiling and handle new edges without repeating conversions.</span></li>
+<li><span lang="zh-CN"><b>P0</b>　跨 Copy 传播是否匹配？核对向上传播标记、纯 tensor 语义和 padding 限制。单独检查紧耦合缓冲区，禁止在 L1 上执行向量转置。</span><span lang="en"><b>P0</b>　Can conversion cross Copy? Check upward propagation, pure tensor semantics and padding restrictions. Test tightly coupled buffers separately and keep vector transposes off L1.</span></li>
+<li><span lang="zh-CN"><b>P0</b>　缓冲区和核类型是否仍正确？检查补齐容量、动态上界、L1 形状、Copy 属性、UB 分配及新增向量算子的 CoreType，必要时重新推导。</span><span lang="en"><b>P0</b>　Are buffers and core assignments still valid? Recheck padded capacity, dynamic bounds, L1 shapes, Copy attributes, UB allocation and CoreType for new vector ops. Recompute when needed.</span></li>
+</ul><h3><span lang="zh-CN">验证与迁移</span><span lang="en">Validation and migration</span></h3>
+<p><span lang="zh-CN">先保存混合来源、Fixpipe 回流、非对齐输入和 BatchMM 的基线 IR。从无 padding 的 Tensor Copy 开始，每条搬运路径只启用一套转换逻辑。</span><span lang="en">Capture baseline IR for mixed sources, Fixpipe feedback, unaligned inputs and BatchMM. Start with unpadded tensor copies and use only one conversion strategy per transfer.</span></p>
+<p><span lang="zh-CN">P1 覆盖 A/B 转置、bias、不同位宽、动态形状、NZ2NZ、rank 4 和共享输入。检查 V2、AIV、legacy、独立 MixCV 调用以及不同 CoreRatio 下的 GM 中转。两种开关状态和两次 MixCV 的 IR 检查与数值回归通过后，再移除旧实现。</span><span lang="en">P1 covers A/B transposes, bias, element widths, dynamic shapes, NZ2NZ, rank-4 tensors and shared inputs. Check V2, AIV, legacy, standalone MixCV and GM staging across core ratios. Remove the old path only after IR checks and numerical regression tests pass for both settings and both MixCV invocations.</span></p>
+</section></main><script>
+const links = document.querySelectorAll('.switch a');
+function showLanguage() {
+  const en = new URLSearchParams(location.search).get('lang') === 'en';
+  document.documentElement.lang = en ? 'en' : 'zh-CN';
+  document.title = en ? 'Decoupling UB → L1 layout conversion from MixCV | AscendNPU-IR' : '从 MixCV 解耦 UB → L1 布局转换 | AscendNPU-IR';
+  for (const link of links) {
+    link.setAttribute('aria-current', String(link.hreflang === document.documentElement.lang));
+    link.hash = location.hash;
+  }
+}
+showLanguage();
+addEventListener('hashchange', showLanguage);
+</script>
+</body>
+</html>

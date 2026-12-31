@@ -12,8 +12,9 @@
 <h1>Draft</h1>
 </div></header>
 <main>
-<div class="heading"><span><span lang="zh-CN">草案列表</span><span lang="en">Drafts</span></span><span><span lang="zh-CN">2 篇</span><span lang="en">2 articles</span></span></div>
+<div class="heading"><span><span lang="zh-CN">草案列表</span><span lang="en">Drafts</span></span><span><span lang="zh-CN">3 篇</span><span lang="en">3 articles</span></span></div>
 <ul>
+<li><a class="entry" href="draft-mixcv-layout.html"><div><strong><span lang="zh-CN">从 MixCV 解耦 UB → L1 布局转换</span><span lang="en">Decoupling UB → L1 layout conversion from MixCV</span></strong><small><span lang="zh-CN">对比两次 MixCV 之间的布局处理，明确 Copy、转置和 ND2NZ 的职责。</span><span lang="en">Compare IR before and after the refactor and trace Copy, transpose and ND2NZ across the layout passes.</span></small></div></a></li>
 <li><a class="entry" href="draft-l1-cache.html"><div><strong><span lang="zh-CN">A5 L1 缓存与 Matmul 分块优化</span><span lang="en">A5 L1 caching and Matmul tiling</span></strong><small><span lang="zh-CN">UB 溢出时，比较缩小 N 和保留 Cube 大 tile 的多核性能。</span><span lang="en">Compare split N with L1 caching when the full tile exceeds UB capacity.</span></small></div></a></li>
 <li><a class="entry" href="draft-mixcv.html"><div><strong><span lang="zh-CN">MixCV 循环外提与 MMAD 布局转换</span><span lang="en">MixCV loop hoisting and MMAD layout conversion</span></strong><small><span lang="zh-CN">比较两种外提方案，分析流水依赖与同步。</span><span lang="en">Compare two hoisting strategies and their scheduling dependencies.</span></small></div></a></li>
 </ul>
