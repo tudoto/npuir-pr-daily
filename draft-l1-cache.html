@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Draft · A5 L1 Cache | AscendNPU-IR</title>
+<title>A5 L1 缓存与 Matmul 分块优化 | AscendNPU-IR</title>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#eff4f9;color:#20354c;font:16px/1.72 system-ui,sans-serif;overflow-wrap:anywhere}
@@ -58,7 +58,7 @@ main a{color:#175d9a}td,th{font-variant-numeric:tabular-nums;white-space:nowrap}
 <nav><a lang="zh-CN" href="draft.html">← Draft</a><a lang="en" href="draft.html?lang=en">← Draft</a><a href="index.html">← AscendNPU-IR</a><a href="insert-load-store-for-mix-cv.html">MixCV</a><a href="cv-pipeline.html">CV Pipeline</a></nav>
 <nav class="switch" aria-label="Language"><a href="?lang=zh" hreflang="zh-CN" aria-current="true">中文</a><a href="?lang=en" hreflang="en">English</a></nav>
 </div>
-<div class="kicker">DRAFT　/　ASCEND 950PR　/　TLA　·　2026-12-30</div><h1><span lang="zh-CN">UB 放不下时，缩小 tile 还是用 L1？</span><span lang="en">When UB fills up, shrink the tile or cache in L1?</span></h1><p><span lang="zh-CN">Matmul 后按列去均值。28 个 block 共享 A 时，K=4096 的两轮测试中，L1 方案比按 N 切块少用 16.6% 和 17.6% 的时间。K=1024 时，按 N 切块更快。</span><span lang="en">For column centering after Matmul, 28 blocks shared A. At K=4096, L1 caching cut latency by 16.6% and 17.6% across two runs. At K=1024, splitting N won.</span></p></div></header><main><section><h2><span lang="zh-CN">同一张矩阵，两种切法</span><span lang="en">One matrix, two tiling strategies</span></h2><div class="lane"><b>Split N</b><i style="width:100%"></i><strong>75.232 µs</strong></div><div class="lane"><b>L1</b><i style="width:83.41%"></i><strong>62.750 µs</strong></div><p><span lang="zh-CN">首轮设备耗时中位数 · K=4096 · 越短越好。<a href="#results">查看全部测量</a>　<a href="#source">阅读完整源码</a></span><span lang="en">First-run median device time · K=4096 · Lower is better. <a href="#results">All measurements</a> · <a href="#source">Full source</a></span></p><pre>C = A.float() @ B.float()      # [256, K] × [K, 7168]
+<div class="kicker">DRAFT　/　ASCEND 950PR　/　TLA　·　2026-12-30</div><h1><span lang="zh-CN">A5 L1 缓存与 Matmul 分块优化</span><span lang="en">A5 L1 caching and Matmul tiling</span></h1><p><span lang="zh-CN">Matmul 后按列去均值。28 个 block 共享 A 时，K=4096 的两轮测试中，L1 方案比按 N 切块少用 16.6% 和 17.6% 的时间。K=1024 时，按 N 切块更快。</span><span lang="en">For column centering after Matmul, 28 blocks shared A. At K=4096, L1 caching cut latency by 16.6% and 17.6% across two runs. At K=1024, splitting N won.</span></p></div></header><main><section><h2><span lang="zh-CN">同一张矩阵，两种切法</span><span lang="en">One matrix, two tiling strategies</span></h2><div class="lane"><b>Split N</b><i style="width:100%"></i><strong>75.232 µs</strong></div><div class="lane"><b>L1</b><i style="width:83.41%"></i><strong>62.750 µs</strong></div><p><span lang="zh-CN">首轮设备耗时中位数 · K=4096 · 越短越好。<a href="#results">查看全部测量</a>　<a href="#source">阅读完整源码</a></span><span lang="en">First-run median device time · K=4096 · Lower is better. <a href="#results">All measurements</a> · <a href="#source">Full source</a></span></p><pre>C = A.float() @ B.float()      # [256, K] × [K, 7168]
 Y = C - C.mean(0, keepdim=True)</pre><p><span lang="zh-CN">每个 block 负责 256 列，独立完成整列归约。完整的 256×256 FP32 结果占 256 KiB，列和再占 1 KiB。原布局需要 257 KiB，超过 248 KiB 的 UB 上限。两种实现都沿 K 每次累加 256 个元素。</span><span lang="en">Each block owns 256 columns and reduces all rows. The FP32 tile needs 256 KiB plus 1 KiB of column sums, exceeding the 248 KiB UB limit. Both kernels accumulate in K steps of 256.</span></p></section><div class="grid"><article><h2><span lang="zh-CN">① 缩小 N，整列留在 UB</span><span lang="en">① Split N and keep full columns in UB</span></h2><div class="stages"><span>256 × 128</span>→<span>FIX</span>→<span class="v">UB · 128 KiB</span></div><p><span lang="zh-CN">看第 73–84 行。外层 j 选左、右两半列。A 的偏移与 j 无关，每半都重新加载 A。B 的偏移随 j 改变，每次取 128 列。</span><span lang="en">Lines 73–84 split the columns into two halves. A has no j offset, so each half reloads A. The j offset in B selects 128 columns.</span></p><pre>for j in range(2):
     for kk in range(K // 256):
         load(A[:, kk])
@@ -107,7 +107,7 @@ const links = document.querySelectorAll('.switch a');
 function showLanguage() {
   const en = new URLSearchParams(location.search).get('lang') === 'en';
   document.documentElement.lang = en ? 'en' : 'zh-CN';
-  document.title = en ? 'Draft · A5 L1 caching | AscendNPU-IR' : 'Draft · A5 L1 缓存 | AscendNPU-IR';
+  document.title = en ? 'A5 L1 caching and Matmul tiling | AscendNPU-IR' : 'A5 L1 缓存与 Matmul 分块优化 | AscendNPU-IR';
   for (const link of links) {
     link.setAttribute('aria-current', String(link.hreflang === document.documentElement.lang));
     link.hash = location.hash;

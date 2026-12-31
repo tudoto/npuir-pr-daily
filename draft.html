@@ -3,75 +3,30 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Draft · 方案目录 | AscendNPU-IR</title>
-
-<style>
-*{box-sizing:border-box}
-body{margin:0;background:#eff4f9;color:#20354c;font:16px/1.72 system-ui,sans-serif;overflow-wrap:anywhere}
-html[lang=zh-CN] [lang=en],html[lang=en] [lang=zh-CN]{display:none}
-header{color:white;background:linear-gradient(120deg,#10274b,#124c86 65%,#126776);padding:22px 0 62px}
-.wrap,main{width:min(1100px,92%);margin:auto}
-nav,.bar,.stages{display:flex;align-items:center;gap:10px 18px;flex-wrap:wrap}
-a{color:#125ba4;text-underline-offset:4px}
-nav a{color:inherit;text-decoration:none;font-size:.92rem}
-nav a:hover{text-decoration:underline}
-.bar{justify-content:space-between}
-.switch{display:flex;border:1px solid #ffffff59;border-radius:9px;padding:3px}
-.switch a{padding:3px 12px;border-radius:6px}
-.switch [aria-current=true]{background:white;color:#133660;font-weight:650}
-.kicker{font-size:.82rem;letter-spacing:.1em;color:#9eeae0;font-weight:700;margin-top:32px}
-h1,h2,h3{line-height:1.3;letter-spacing:-.02em;margin:0 0 14px}
-h1{font-size:clamp(1.8rem,4vw,2.85rem);margin-top:10px}
-h2{font-size:1.4rem}h3{font-size:1.06rem;margin-top:20px}
-header p{max-width:840px;color:#e1efff;margin-bottom:0}
-main{margin-top:-32px;padding-bottom:40px}
-section,article{background:white;border:1px solid #dce5ef;border-radius:14px;padding:clamp(17px,3vw,30px);margin-bottom:18px;min-width:0;scroll-margin-top:16px}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:0 18px}
-article{border-top:4px solid #057d73}article+article{border-color:#dce5ef;border-top-color:#3265b0}
-article .bar{font-weight:700;color:#476078;margin-bottom:12px}
-p{margin:10px 0}p:last-child{margin-bottom:0}
-code,pre{font-family:ui-monospace,Consolas,monospace;font-size:.9em}
-code{background:#edf3fa;padding:2px 4px;border-radius:4px}
-pre{padding:16px;background:#122943;color:#e1f2ff;border-radius:9px;overflow:auto;line-height:1.65;margin:10px 0}
-pre b{color:#73ebce;font-weight:500}
-.stages{gap:8px;font-weight:650;font-size:.92rem}
-.stages span{border-radius:6px;padding:4px 11px;background:#e3f0ff;color:#164f90}
-.stages .v,.pass{background:#ddf6ef;color:#066454}
-.risk,.fail{color:#963d16;background:#fff1e7}
-.risk{padding:12px 16px;border-radius:8px;margin-top:16px}
-table{width:100%;border-collapse:collapse;font-size:.94rem}
-th,td{padding:10px 12px;text-align:left;border-bottom:1px solid #dce5ef}
-th{background:#edf3fa}td:last-child{font-weight:700}
-.scroll{overflow:auto}table{min-width:510px}
-details{margin-top:16px}summary{color:#135995;cursor:pointer;font-weight:650}
-footer{font-size:.9rem;color:#50657d}
-@media(max-width:760px){.grid{grid-template-columns:1fr}nav{gap:9px}pre{font-size:.78rem}header{padding-top:14px}.kicker{margin-top:20px}}
-.entry{display:grid;grid-template-columns:145px 1fr auto;align-items:center;gap:18px;text-decoration:none;padding:22px 10px;border-top:1px solid #dce5ef;color:#17375c}
-.entry:hover,.entry:focus-visible{background:#f1f8fb;color:#125ba4}
-.entry strong{font-size:1.15rem;line-height:1.45}.entry .sub{display:block;font-size:.92rem;color:#536982;margin-top:5px}
-.label{color:#06736b;font-weight:650;font-size:.87rem}.entry>span:last-child{font-size:1.4rem;color:#126776}
-@media(max-width:620px){.entry{grid-template-columns:1fr auto;gap:6px;padding:18px 2px}.label{grid-column:1/-1}}
-</style>
+<title>Draft | AscendNPU-IR</title>
+<link rel="stylesheet" href="article-list.css">
 </head>
 <body>
 <header><div class="wrap">
-<div class="bar">
-<nav><a href="index.html">← AscendNPU-IR</a><a href="pr-review.html">PR 检视</a><a href="cv-pipeline.html">CV Pipeline</a></nav>
-<nav class="switch" aria-label="Language"><a href="?lang=zh" hreflang="zh-CN" aria-current="true">中文</a><a href="?lang=en" hreflang="en">English</a></nav>
-</div>
-<div class="kicker">ASCENDNPU-IR　 /　 DRAFT</div><h1><span lang="zh-CN">Draft · 方案目录</span><span lang="en">Draft index</span></h1></div></header><main><section><h2><span lang="zh-CN">编译优化</span><span lang="en">Compiler optimizations</span></h2><div lang="zh-CN"><a class="entry" href="draft-l1-cache.html"><span class="label">A5 · TLA</span><span><strong>UB 放不下时，缩小 tile 还是用 L1？</strong><span class="sub">对照两种 TLA 实现，查看 28 个 block 下的耗时和并行度反例。</span></span><span aria-hidden="true">→</span></a></div><div lang="en"><a class="entry" href="draft-l1-cache.html?lang=en"><span class="label">A5 · TLA</span><span><strong>When UB fills up, shrink the tile or cache in L1?</strong><span class="sub">Compare TLA implementations, 28-block timings and a parallelism counterexample.</span></span><span aria-hidden="true">→</span></a></div><div lang="zh-CN"><a class="entry" href="draft-mixcv.html"><span class="label">HIVM · MixCV</span><span><strong>何时把 MMAD 的布局转换移到循环外？</strong><span class="sub">对比布局转换位置与提前执行 LICM，分析流水依赖和同步。</span></span><span aria-hidden="true">→</span></a></div><div lang="en"><a class="entry" href="draft-mixcv.html?lang=en"><span class="label">HIVM · MixCV</span><span><strong>When can MMAD layout conversion move out of a loop?</strong><span class="sub">Compare layout placement and early LICM, including pipeline dependencies and synchronization.</span></span><span aria-hidden="true">→</span></a></div></section></main><script>const pages={"example": "draft-mixcv.html", "proposals": "draft-mixcv.html", "placement": "draft-mixcv.html", "licm": "draft-mixcv.html", "dependency": "draft-mixcv.html", "sync": "draft-mixcv.html", "decision": "draft-mixcv.html"};const key=location.hash.slice(1);if(Object.hasOwn(pages,key))location.replace(pages[key]+location.search+location.hash);</script><script>
-const links = document.querySelectorAll('.switch a');
-function showLanguage() {
-  const en = new URLSearchParams(location.search).get('lang') === 'en';
-  document.documentElement.lang = en ? 'en' : 'zh-CN';
-  document.title = en ? 'Draft index | AscendNPU-IR' : 'Draft · 方案目录 | AscendNPU-IR';
-  for (const link of links) {
-    link.setAttribute('aria-current', String(link.hreflang === document.documentElement.lang));
-    link.hash = location.hash;
-  }
+<nav><a href="index.html">← AscendNPU-IR</a><div class="switch"><a href="?lang=zh" hreflang="zh-CN" aria-current="true">中文</a><a href="?lang=en" hreflang="en">English</a></div></nav>
+<h1>Draft</h1>
+</div></header>
+<main>
+<div class="heading"><span><span lang="zh-CN">草案列表</span><span lang="en">Drafts</span></span><span><span lang="zh-CN">2 篇</span><span lang="en">2 articles</span></span></div>
+<ul>
+<li><a class="entry" href="draft-l1-cache.html"><div><strong><span lang="zh-CN">A5 L1 缓存与 Matmul 分块优化</span><span lang="en">A5 L1 caching and Matmul tiling</span></strong><small><span lang="zh-CN">UB 溢出时，比较缩小 N 和保留 Cube 大 tile 的多核性能。</span><span lang="en">Compare split N with L1 caching when the full tile exceeds UB capacity.</span></small></div></a></li>
+<li><a class="entry" href="draft-mixcv.html"><div><strong><span lang="zh-CN">MixCV 循环外提与 MMAD 布局转换</span><span lang="en">MixCV loop hoisting and MMAD layout conversion</span></strong><small><span lang="zh-CN">比较两种外提方案，分析流水依赖与同步。</span><span lang="en">Compare two hoisting strategies and their scheduling dependencies.</span></small></div></a></li>
+</ul>
+</main>
+<script>
+const pages={"example": "draft-mixcv.html", "proposals": "draft-mixcv.html", "placement": "draft-mixcv.html", "licm": "draft-mixcv.html", "dependency": "draft-mixcv.html", "sync": "draft-mixcv.html", "decision": "draft-mixcv.html"};
+const key=location.hash.slice(1);
+if(Object.hasOwn(pages,key)) location.replace(pages[key]+location.search+location.hash);
+
+if(new URLSearchParams(location.search).get('lang')==='en'){
+  document.documentElement.lang='en';
+  for(const a of document.querySelectorAll('.switch a')) a.setAttribute('aria-current',String(a.hreflang==='en'));
+  for(const a of document.querySelectorAll('.entry')) a.search='?lang=en';
 }
-showLanguage();
-addEventListener('hashchange', showLanguage);
 </script>
-</body>
-</html>
+</body></html>

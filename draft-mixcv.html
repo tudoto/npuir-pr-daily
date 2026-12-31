@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Draft · MixCV 循环外提 | AscendNPU-IR</title>
+<title>MixCV 循环外提与 MMAD 布局转换 | AscendNPU-IR</title>
 <meta name="description" content="MixCV 循环外提方案对比与 CVPipelining 依赖分析。Comparing MMAD layout placement and early LICM in AscendNPU-IR.">
 <style>
 *{box-sizing:border-box}
@@ -55,7 +55,7 @@ footer{font-size:.9rem;color:#50657d}
 <nav class="switch" aria-label="Language"><a href="?lang=zh" hreflang="zh-CN" aria-current="true">中文</a><a href="?lang=en" hreflang="en">English</a></nav>
 </div>
 <div class="kicker">DRAFT &nbsp; / &nbsp; HIVM &nbsp; / &nbsp; MIXCV</div>
-<h1><span lang="zh-CN">何时把 MMAD 的布局转换移到循环外？</span><span lang="en">When can MMAD layout conversion move out of a loop?</span></h1>
+<h1><span lang="zh-CN">MixCV 循环外提与 MMAD 布局转换</span><span lang="en">MixCV loop hoisting and MMAD layout conversion</span></h1>
 <p lang="zh-CN">如果每轮都读取同一块矩阵，转换布局并搬到 L1 一次就够了。难点在于判断每轮复用的是同一份数据，还是反复写入的同一块缓冲区。</p>
 <p lang="en">When every iteration reads the same matrix, converting its layout and copying it to L1 once is enough. The challenge is telling a reused value apart from a buffer that receives new data each iteration.</p>
 </div></header>
@@ -174,7 +174,7 @@ const links = document.querySelectorAll('.switch a');
 function showLanguage() {
   const en = new URLSearchParams(location.search).get('lang') === 'en';
   document.documentElement.lang = en ? 'en' : 'zh-CN';
-  document.title = en ? 'Draft · MixCV loop hoisting | AscendNPU-IR' : 'Draft · MixCV 循环外提 | AscendNPU-IR';
+  document.title = en ? 'MixCV loop hoisting and MMAD layout conversion | AscendNPU-IR' : 'MixCV 循环外提与 MMAD 布局转换 | AscendNPU-IR';
   for (const link of links) {
     link.setAttribute('aria-current', String(link.hreflang === document.documentElement.lang));
     link.hash = location.hash;
