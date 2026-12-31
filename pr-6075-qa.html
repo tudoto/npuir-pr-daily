@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PR 检视 · #6075 NaN 传播策略 | AscendNPU-IR</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fb;color:#122843;font:16px/1.65 system-ui,sans-serif}main,nav{width:min(1140px,94%);margin:auto}header{background:#102d57;color:white}nav,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}nav{padding:17px 0}a{color:#175bb7;text-decoration:none}a:hover{text-decoration:underline}nav a{color:#deeaff}main{padding:34px 0}h1{font-size:clamp(24px,4vw,34px);line-height:1.35;margin:8px 0 16px}h1 span,small{color:#2165bc}small{font-weight:700;letter-spacing:.05em}section{padding:clamp(14px,3vw,28px);background:white;border:1px solid #dce4ef;border-radius:16px;margin:20px 0}h2{font-size:21px;margin:10px 0 6px}p{margin:6px 0 16px;color:#425774}code,pre{font:14px/1.7 ui-monospace,Menlo,monospace}code{overflow-wrap:anywhere}.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}article{background:#102035;border-radius:10px;overflow:hidden}article b{display:block;padding:8px 16px;background:#ffefeb;color:#a53321;font-size:14px}article+article b{background:#dbf6ed;color:#09644a}pre{margin:0;color:#e3edfc;background:#102035;padding:16px;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:8px}mark{display:block;color:#ffbba9;background:#472e3a;margin:0 -16px;padding:0 16px}article+article mark{color:#86f6d3;background:#12433f}summary{cursor:pointer;color:#195da9;font-size:14px;margin-top:16px;overflow-wrap:anywhere}details pre{max-height:480px;overflow:auto}details h3{font-size:15px}.note{font-size:14px;color:#576a83}.tag{background:#e4edf9;border-radius:6px;padding:4px 10px;font-size:14px}footer{padding:14px 0} @media(max-width:800px){.pair{grid-template-columns:1fr}pre{font-size:12px}nav{font-size:14px}}
+section h3{font-size:17px;margin:24px 0 8px;overflow-wrap:anywhere}section>pre{margin:10px 0 14px}section>p.note{margin:14px 0}section>details{margin-bottom:18px}section>h3+ p{margin-bottom:10px}
+</style>
+<header><nav><a href="index.html">← AscendNPU-IR</a><a href="pr-review.html">返回 PR 检视目录 →</a></nav></header>
+<main><div class="row"><small>ASCENDNPU-IR　 /　 A3 · MemBase</small><a href="https://gitcode.com/Ascend/AscendNPU-IR/pull/6075">在 GitCode 查看 #6075 ↗</a></div>
+<h1><span>#6075</span>　带索引的极值规约</h1><div class="row"><div><a class="tag" href="pr-6075-nan.html">NaN 屏蔽</a> <a class="tag" href="pr-6075-index.html">索引保留</a> <a class="tag" href="pr-6075-qa.html" style="background:#113963;color:white" aria-current="page">NaN 传播策略</a> <a class="tag" href="pr-6075-index-copy.html">索引拷贝</a> </div></div><section id="qa">
+<small>03　 检视问答</small>
+<h2 id="nan-option">要求返回索引时，A3 能区分是否传播 NaN 吗？</h2>
+<p><strong>在本例的 A3 Normalize 阶段不能区分。</strong>以 <code>tl.max</code> 处理 <code>[NaN, 6]</code> 为例，忽略 NaN 应返回 <code>(6, 1)</code>，传播 NaN 并返回其位置则应得到 <code>(NaN, 0)</code>。<a href="pr-6075-nan.html">PR 6075</a> 对这条浮点路径统一做了屏蔽，无法按调用方的选项切换。</p>
+<pre>tl.max(x, axis=0, return_indices=True, propagate_nan=tl.PropagateNan.ALL)</pre>
+<h3>A3 · 从 NPU-IR 入口看，哪些信息还在？</h3>
+<p>已有的 A3 <code>kernel.ttadapter.mlir</code> 中，<code>linalg.reduce</code> 仍保留值和索引的选择规则。max 用 <code>ogt</code>，min 用 <code>olt</code>，相等时通过 <code>oeq</code> 和索引比较选择靠左的位置。以下是 max 的简写。</p>
+<pre>reduce_mode = "max_with_index"    // tie_break_left = true
+take = (x &gt; acc) or (x == acc and i &lt; acc_i)
+yield (x, i) if take else (acc, acc_i)</pre>
+<p>任一操作数为 NaN 时，两个有序浮点比较都为假，保留累积值。若累积值已经是 NaN，它也会被保留。这里没有显式的传播开关，单凭这段比较无法判断调用方设置了什么。</p>
+<p><code>ConvertLinalgToHFusion</code> 将其折叠为 <code>hfusion.reduce_with_index &lt;max&gt;</code> 或 <code>&lt;min&gt;</code>。原比较逻辑不再保留，<code>tie_break_left</code> 只处理平局。旧版 A3 额外归约来寻找 NaN 的索引，PR 版改为先屏蔽 NaN。两版的 <code>NormalizeArgMinMaxOp</code> 都没有按 <code>NONE</code> 和 <code>ALL</code> 分支。</p>
+<h3>A5 能按用户指定的策略传播 NaN 吗？</h3>
+<p><strong>在本次验证的 Triton Ascend 版本中，A5 也无法区分这两种请求。</strong>在 A5 上对带索引的 <code>tl.max</code> 分别设置 <code>NONE</code> 和 <code>ALL</code>，生成的 TTIR 和 <code>kernel.ttadapter.mlir</code> 完全一致。到 NPU-IR 入口时，两次编译已经没有可用于区分传播策略的信息。</p>
+<p>A5 对匹配的浮点归约统一先屏蔽 NaN，再用原索引归约。max 将 NaN 替换为 −∞，min 替换为 +∞。PR 6075 使 A3 与 A5 的处理一致，但两者都无法在这条路径上单独响应 <code>ALL</code>。要支持该选项，前端需要生成可区分的 IR，后续转换也需要保留这一差异。</p>
+<p class="note">验证范围 · A3 的结论依据已有输入 IR 和本页的 Normalize 代码及输出。两组传播选项的前端 IR 对照来自 A5。</p>
+<h3>argmax 和 argmin 也存在传播选项失效的问题吗？</h3>
+<p><strong>没有。</strong><code>tl.argmax</code> 和 <code>tl.argmin</code> 都不提供 <code>propagate_nan</code> 参数。用户无法指定 <code>ALL</code>，因此不存在用户要求传播 NaN、编译器却忽略该设置的问题。</p>
+<p>在本例的 TA 版本中，这两个接口分别取带索引 max 和 min 的索引结果。虽然它们也进入同一条 Normalize 路径，但只有 <code>tl.max/min(return_indices=True)</code> 允许用户显式选择传播策略。<a href="https://github.com/triton-lang/triton/blob/main/python/triton/language/standard.py">查看 Triton 接口定义 ↗</a></p>
+</section><a href="pr-review.html">← 返回 PR 检视目录</a><footer class="note">A3 验证 · 编译器 49013e40c9a1 · reduce_max_0_with_index 和 reduce_min_0_with_index 各通过 54 项。索引 golden 按极值位置从 x1 取值。</footer></main></html>
